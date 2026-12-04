@@ -62,4 +62,58 @@ const (
 	// SpoofedMinUniqueSources is the minimum distinct offending sources needed before
 	// classifying a flood as likely spoofed based on low packets-per-source.
 	SpoofedMinUniqueSources = 12
+
+	// SSHBruteMaxFailures is the failed authentication threshold per IP within
+	// SSHBruteWindow before triggering a confirmed SSH brute-force finding.
+	SSHBruteMaxFailures = 8
+
+	// SSHBruteWindow is the sliding lookback window for SSH failed login tracking.
+	SSHBruteWindow = 5 * time.Minute
+
+	// WebBruteMaxFailures is the failed login/auth HTTP status threshold (401/403/429
+	// or repeated login POSTs) per IP within WebBruteWindow.
+	WebBruteMaxFailures = 15
+
+	// WebBruteWindow is the sliding lookback window for web login brute-force tracking.
+	WebBruteWindow = 2 * time.Minute
+
+	// WebL7MaxRequestsPerMin is the fallback single-IP HTTP request rate ceiling per
+	// minute when no mature per-service baseline exists yet.
+	WebL7MaxRequestsPerMin = 180
+
+	// WebL7URLMaxRequestsPerMin is the distributed request ceiling for a single URL
+	// path across multiple clients within WebL7Window (catches multi-IP L7 endpoint floods).
+	WebL7URLMaxRequestsPerMin = 600
+
+	// WebL7UAMaxRequestsPerMin is the distributed request ceiling for a single User-Agent
+	// across multiple clients within WebL7Window (catches botnet L7 floods sharing a UA).
+	WebL7UAMaxRequestsPerMin = 600
+
+	// WebL7Window is the sliding lookback window for L7 HTTP flood detection.
+	WebL7Window = 1 * time.Minute
+
+	// LogMaxLineBytes caps single log line reads to protect memory against malformed
+	// or attacker-crafted multi-megabyte HTTP request lines.
+	LogMaxLineBytes = 16 * 1024
+
+	// HostCPUAnomalyPercent is the sustained single-process CPU percentage above which
+	// an unrecognized process is flagged as potential cryptominer/compromise activity.
+	HostCPUAnomalyPercent = 85.0
+
+	// HostCPUAnomalyConsecutiveTicks requires sustained high CPU across multiple
+	// consecutive host-check ticks so brief legitimate compilation/backup spikes are ignored.
+	HostCPUAnomalyConsecutiveTicks = 6
+
+	// HostIntegrityInterval controls how frequently full host integrity snapshots
+	// (passwd, cron/systemd hashes, SUID scan, critical binary SHA-256, process CPU)
+	// are collected during Evaluate ticks, avoiding redundant disk hashing every second.
+	HostIntegrityInterval = 30 * time.Second
+
+	// EgressSMTPFloorPPS flags abnormal outbound SMTP (25/465/587) packet bursts
+	// indicative of a compromised VPS sending spam.
+	EgressSMTPFloorPPS = 30.0
+
+	// EgressScanDistinctTargetsThreshold flags a potentially compromised VPS probing
+	// many distinct outbound destination ports/hosts within a single metrics window.
+	EgressScanDistinctTargetsThreshold = 25
 )
