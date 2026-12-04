@@ -113,6 +113,41 @@ func (c Category) String() string {
 // MarshalText serializes Category as text.
 func (c Category) MarshalText() ([]byte, error) { return []byte(c.String()), nil }
 
+// UnmarshalText decodes Category from its canonical label.
+func (c *Category) UnmarshalText(text []byte) error {
+	switch string(text) {
+	case "volumetric":
+		*c = CategoryVolumetric
+	case "syn_flood":
+		*c = CategorySYNFlood
+	case "udp_flood":
+		*c = CategoryUDPFlood
+	case "icmp_flood":
+		*c = CategoryICMPFlood
+	case "game_query":
+		*c = CategoryGameQuery
+	case "conntrack":
+		*c = CategoryConntrack
+	case "port_scan":
+		*c = CategoryPortScan
+	case "ssh_brute":
+		*c = CategorySSHBrute
+	case "web_brute":
+		*c = CategoryWebBrute
+	case "l7_flood":
+		*c = CategoryL7Flood
+	case "egress_abuse":
+		*c = CategoryEgressAbuse
+	case "host_compromise":
+		*c = CategoryHostCompromise
+	case "over_capacity":
+		*c = CategoryOverCapacity
+	default:
+		return fmt.Errorf("unknown category %q", string(text))
+	}
+	return nil
+}
+
 // Evidence captures the quantitative basis for every Finding and Decision (Safety Rule #6).
 type Evidence struct {
 	Metric      metrics.MetricID `json:"metric"`
