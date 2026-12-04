@@ -24,6 +24,11 @@ state.json
 .env
 .env.*
 
+# Web dashboard build caches (exported static bundle lives in internal/fleet/dist)
+web/node_modules/
+web/.next/
+web/out/
+
 # Editor and OS files
 .idea/
 .vscode/

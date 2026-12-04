@@ -3,15 +3,17 @@ package fleet
 import (
 	"context"
 	"crypto/subtle"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -23,8 +25,8 @@ import (
 	"github.com/hybridmind1337/adarga/internal/store"
 )
 
-//go:embed ui.html
-var dashboardHTML []byte
+//go:embed all:dist
+var dashboardFS embed.FS
 
 // ErrMissingToken is returned when starting a Fleet Hub without an auth token.
 var ErrMissingToken = errors.New("fleet: hub auth token must not be empty")
@@ -100,7 +102,7 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 // Handler returns the HTTP handler mux for embedding or testing.
 func (h *Hub) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", h.handleDashboard)
+	mux.Handle("GET /", h.dashboardHandler())
 	mux.HandleFunc("GET /healthz", h.handleHealth)
 	mux.HandleFunc("POST /api/v1/sync", h.withAuth(h.handleSync))
 	mux.HandleFunc("GET /api/v1/snapshot", h.withAuth(h.handleSnapshot))
@@ -160,15 +162,33 @@ func extractBearerToken(r *http.Request) string {
 	return strings.TrimSpace(r.Header.Get("X-Adarga-Token"))
 }
 
-func (h *Hub) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")
-	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(dashboardHTML); err != nil {
-		h.log.WarnContext(r.Context(), "dashboard response write failed", "error", err)
+func (h *Hub) dashboardHandler() http.Handler {
+	sub, err := fs.Sub(dashboardFS, "dist")
+	if err != nil {
+		return http.NotFoundHandler()
 	}
+	fileSrv := http.FileServerFS(sub)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/_next/static/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if clean == "" || clean == "." {
+			fileSrv.ServeHTTP(w, r)
+			return
+		}
+		if _, statErr := fs.Stat(sub, clean); statErr == nil {
+			fileSrv.ServeHTTP(w, r)
+			return
+		}
+		// Serve exported root index.html for client-side routes.
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = "/"
+		fileSrv.ServeHTTP(w, r2)
+	})
 }
 
 func (h *Hub) handleHealth(w http.ResponseWriter, _ *http.Request) {

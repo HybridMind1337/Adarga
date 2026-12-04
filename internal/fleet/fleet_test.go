@@ -92,14 +92,18 @@ func TestFleetHubAuthDashboardAndCrossNodeBanSync(t *testing.T) {
 	srv := httptest.NewServer(hub.Handler())
 	defer srv.Close()
 
-	// 1. Dashboard HTML is served without leaking token; API requires Bearer auth.
+	// 1. Embedded Next.js SOC Dashboard HTML is served without leaking token; API requires Bearer auth.
 	resp, err := http.Get(srv.URL + "/")
 	if err != nil {
 		t.Fatalf("GET /: %v", err)
 	}
+	var htmlBuf bytes.Buffer
+	if _, copyErr := htmlBuf.ReadFrom(resp.Body); copyErr != nil {
+		t.Fatalf("read GET / body: %v", copyErr)
+	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET / status = %d, want 200", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(htmlBuf.String(), "Adarga Fleet Hub") {
+		t.Fatalf("GET / status=%d missing Next.js dashboard HTML", resp.StatusCode)
 	}
 
 	unauth, err := http.Get(srv.URL + "/api/v1/snapshot")

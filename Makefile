@@ -21,11 +21,15 @@ LDFLAGS      := -s -w \
 GOOS         ?= linux
 GOARCH       ?= amd64
 
-.PHONY: help bpf bpf-check build test test-linux test-integration fmt fmt-check lint vuln verify \
+.PHONY: help web bpf bpf-check build test test-linux test-integration fmt fmt-check lint vuln verify \
         docker-build-env docker-verify release clean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+web: ## Rebuild Next.js + Tailwind CSS Fleet SOC Dashboard and sync static export into internal/fleet/dist
+	cd web && npm run lint && NEXT_TELEMETRY_DISABLED=1 npm run build
+	rm -rf internal/fleet/dist && cp -R web/out internal/fleet/dist
 
 bpf: ## Regenerate committed bpf2go Go wrappers and .o objects from bpf/c/*.c (requires clang)
 	@if [ -d bpf/c ] && compgen -G "bpf/c/*.c" >/dev/null; then \
