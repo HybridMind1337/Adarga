@@ -74,9 +74,12 @@ func setupNetnsLab(t *testing.T) {
 		{"ip", "netns", "exec", nsContainer, "ip", "link", "set", "veth_ctr", "up"},
 		{"ip", "netns", "exec", nsContainer, "ip", "route", "add", "default", "via", hostBridgeIP},
 
-		// Simulated Docker DNAT (10.200.1.1:18080 -> 172.30.0.2:8080) + MASQUERADE.
+		// Simulated Docker DNAT (10.200.1.1:18080 -> 172.30.0.2:8080), MASQUERADE,
+		// and FORWARD accept rules (required on Docker hosts where FORWARD policy is DROP).
 		{"iptables", "-t", "nat", "-A", "PREROUTING", "-d", hostExtIP, "-p", "tcp", "--dport", fmt.Sprintf("%d", dnatHostPort), "-j", "DNAT", "--to-destination", fmt.Sprintf("%s:%d", containerIP, ctrTCPPort)},
 		{"iptables", "-t", "nat", "-A", "POSTROUTING", "-s", "172.30.0.0/24", "-o", "veth_ext", "-j", "MASQUERADE"},
+		{"iptables", "-I", "FORWARD", "1", "-i", "veth_ext", "-o", "veth_br", "-j", "ACCEPT"},
+		{"iptables", "-I", "FORWARD", "1", "-i", "veth_br", "-o", "veth_ext", "-j", "ACCEPT"},
 	}
 
 	for _, args := range cmds {
@@ -96,6 +99,8 @@ func setupNetnsLab(t *testing.T) {
 
 func cleanupNetnsLab() {
 	for _, args := range [][]string{
+		{"iptables", "-D", "FORWARD", "-i", "veth_ext", "-o", "veth_br", "-j", "ACCEPT"},
+		{"iptables", "-D", "FORWARD", "-i", "veth_br", "-o", "veth_ext", "-j", "ACCEPT"},
 		{"iptables", "-t", "nat", "-D", "PREROUTING", "-d", hostExtIP, "-p", "tcp", "--dport", fmt.Sprintf("%d", dnatHostPort), "-j", "DNAT", "--to-destination", fmt.Sprintf("%s:%d", containerIP, ctrTCPPort)},
 		{"iptables", "-t", "nat", "-D", "POSTROUTING", "-s", "172.30.0.0/24", "-o", "veth_ext", "-j", "MASQUERADE"},
 		{"ip", "link", "del", "veth_ext"},
