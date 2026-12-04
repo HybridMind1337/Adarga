@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hybridmind1337/adarga/internal/cli"
+	"github.com/hybridmind1337/adarga/internal/config"
 )
 
 func TestCLIBanUnbanWhitelistPanicAndVersion(t *testing.T) {
@@ -131,5 +133,54 @@ func TestCLIBanUnbanWhitelistPanicAndVersion(t *testing.T) {
 	mu.Unlock()
 	if len(gotCalls) != 12 {
 		t.Fatalf("expected 12 daemon API calls, got %d: %v", len(gotCalls), gotCalls)
+	}
+}
+
+func TestCLIJoinAndLeavePreservesExistingConfig(t *testing.T) {
+	t.Parallel()
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	initial := `{"discord":{"critical_url":"https://discord.com/api/webhooks/1/test"}}`
+	if err := os.WriteFile(cfgPath, []byte(initial), 0o600); err != nil {
+		t.Fatalf("write initial config: %v", err)
+	}
+
+	var out bytes.Buffer
+	cmd := cli.NewRootCmd(cli.RootOptions{Out: &out, ErrOut: &out})
+	cmd.SetArgs([]string{
+		"join",
+		"--hub", "http://10.0.0.1:9478/",
+		"--token", "fleet-secret-123",
+		"--name", "Odin",
+		"--config", cfgPath,
+		"--no-restart",
+	})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("adarga join failed: %v (out=%s)", err, out.String())
+	}
+
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if loaded.Discord.CriticalURL != "https://discord.com/api/webhooks/1/test" {
+		t.Fatalf("expected existing Discord URL to be preserved, got %q", loaded.Discord.CriticalURL)
+	}
+	if loaded.Fleet.HubURL != "http://10.0.0.1:9478" || loaded.Fleet.NodeName != "Odin" || loaded.Fleet.Token != "fleet-secret-123" || !loaded.Fleet.ShareBans {
+		t.Fatalf("unexpected fleet config after join: %+v", loaded.Fleet)
+	}
+
+	out.Reset()
+	leaveCmd := cli.NewRootCmd(cli.RootOptions{Out: &out, ErrOut: &out})
+	leaveCmd.SetArgs([]string{"join", "--leave", "--config", cfgPath, "--no-restart"})
+	if leaveErr := leaveCmd.Execute(); leaveErr != nil {
+		t.Fatalf("adarga join --leave failed: %v", leaveErr)
+	}
+	afterLeave, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load after leave: %v", err)
+	}
+	if afterLeave.Fleet.HubURL != "" || afterLeave.Fleet.Token != "" {
+		t.Fatalf("expected fleet config cleared after --leave, got %+v", afterLeave.Fleet)
 	}
 }

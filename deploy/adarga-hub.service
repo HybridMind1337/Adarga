@@ -1,0 +1,35 @@
+[Unit]
+Description=Adarga Multi-VPS Fleet Hub & SOC Dashboard
+Documentation=https://github.com/HybridMind1337/Adarga
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/adarga/hub.env
+ExecStart=/usr/local/bin/adarga hub --listen 0.0.0.0:9478 --db /var/lib/adarga/hub.db --json-logs
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+
+# Hardened sandboxing (Fleet Hub requires zero kernel/net_admin capabilities)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+StateDirectory=adarga
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/adarga
+
+MemoryMax=256M
+CPUQuota=100%
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=adarga-hub
+
+[Install]
+WantedBy=multi-user.target

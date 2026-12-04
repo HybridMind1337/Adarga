@@ -36,7 +36,9 @@ archives:
       - LICENSE
       - README.md
       - deploy/install.sh
+      - deploy/join.sh
       - deploy/adarga.service
+      - deploy/adarga-hub.service
       - deploy/adarga.logrotate
       - deploy/config.example.json
       - deploy/grafana-dashboard.json
@@ -65,6 +67,10 @@ nfpms:
     contents:
       - src: deploy/adarga.service
         dst: /lib/systemd/system/adarga.service
+        file_info:
+          mode: 0644
+      - src: deploy/adarga-hub.service
+        dst: /lib/systemd/system/adarga-hub.service
         file_info:
           mode: 0644
       - src: deploy/adarga.logrotate

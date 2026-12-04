@@ -533,7 +533,9 @@ export default function FleetDashboardPage() {
             />
           )}
 
-          {view === "connect" && <ConnectGuide hubOrigin={hubOrigin} />}
+          {view === "connect" && (
+            <ConnectGuide hubOrigin={hubOrigin} sessionToken={token} />
+          )}
         </main>
       </div>
 
