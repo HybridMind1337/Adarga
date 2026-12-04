@@ -150,10 +150,13 @@ func (a *App) initDiscoveryAndWhitelist(ctx context.Context, opts Options) error
 
 func (a *App) initProtectionPipeline(ctx context.Context, opts Options) error {
 	discordN := discord.New(discord.Config{
-		CriticalURL: opts.Config.Discord.CriticalURL,
-		WarningURL:  opts.Config.Discord.WarningURL,
-		InfoURL:     opts.Config.Discord.InfoURL,
-		Clock:       a.clk,
+		CriticalURL:     opts.Config.Discord.CriticalURL,
+		WarningURL:      opts.Config.Discord.WarningURL,
+		InfoURL:         opts.Config.Discord.InfoURL,
+		Hostname:        a.host.Hostname,
+		Version:         a.version,
+		UseLegacyEmbeds: opts.Config.Discord.LegacyEmbeds,
+		Clock:           a.clk,
 	})
 	a.notifier = discordN
 	a.disp = notify.NewDispatcher(notify.DispatcherOptions{

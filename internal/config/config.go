@@ -21,11 +21,12 @@ const (
 	DefaultForensicsDir = "/var/lib/adarga/pcaps"
 )
 
-// DiscordConfig holds optional per-channel Discord webhook URLs.
+// DiscordConfig holds optional per-channel Discord webhook URLs and layout mode.
 type DiscordConfig struct {
-	CriticalURL string `json:"critical_url,omitempty"`
-	WarningURL  string `json:"warning_url,omitempty"`
-	InfoURL     string `json:"info_url,omitempty"`
+	CriticalURL  string `json:"critical_url,omitempty"`
+	WarningURL   string `json:"warning_url,omitempty"`
+	InfoURL      string `json:"info_url,omitempty"`
+	LegacyEmbeds bool   `json:"legacy_embeds,omitempty"`
 }
 
 // Config captures minimal operator-supplied settings with zero mandatory tuning knobs.

@@ -46,4 +46,12 @@ const (
 	DiscordMaxFieldNameLen  = 256
 	DiscordMaxFieldValueLen = 1024
 	DiscordMaxFields        = 25
+
+	// Discord Components V2 message flag (1 << 15) and component type identifiers.
+	DiscordFlagIsComponentsV2    = 1 << 15
+	DiscordComponentTextDisplay  = 10
+	DiscordComponentSeparator    = 14
+	DiscordComponentContainer    = 17
+	DiscordSeparatorSpacingSmall = 1
+	DiscordMaxTextDisplayLen     = 3800
 )

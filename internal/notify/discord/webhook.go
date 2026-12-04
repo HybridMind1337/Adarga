@@ -30,13 +30,16 @@ var ErrNoWebhookConfigured = errors.New("discord: no webhook URL configured for 
 
 // Config holds per-channel Discord webhook URLs and HTTP delivery tuning.
 type Config struct {
-	CriticalURL string
-	WarningURL  string
-	InfoURL     string
-	Username    string
-	HTTPClient  *http.Client
-	RetryPolicy retry.Policy
-	Clock       clock.Clock
+	CriticalURL     string
+	WarningURL      string
+	InfoURL         string
+	Username        string
+	Hostname        string
+	Version         string
+	UseLegacyEmbeds bool
+	HTTPClient      *http.Client
+	RetryPolicy     retry.Policy
+	Clock           clock.Clock
 }
 
 // Notifier delivers notify.Events as Discord webhook rich embeds.
@@ -75,44 +78,63 @@ func New(cfg Config) *Notifier {
 // Name returns the canonical notifier identifier.
 func (n *Notifier) Name() string { return "discord" }
 
-// Send serializes event as a Discord rich embed and posts it to the channel's webhook,
-// honoring HTTP 429 Retry-After and exponential backoff. If no webhook is configured,
-// Send succeeds as a no-op.
+// Send serializes event as a Discord Components V2 card (or legacy embed when
+// UseLegacyEmbeds is enabled) and posts it to the channel's webhook, honoring
+// HTTP 429 Retry-After and exponential backoff.
 func (n *Notifier) Send(ctx context.Context, event notify.Event) error {
 	targetURL := n.urlForChannel(event.Channel)
 	if targetURL == "" {
 		return nil
 	}
-	raw, err := json.Marshal(n.buildPayload(event))
-	if err != nil {
-		return fmt.Errorf("marshal discord payload: %w", err)
-	}
-	return n.postWithRetry(ctx, targetURL, raw)
+	return n.deliver(ctx, targetURL, event)
 }
 
-// Test sends a live verification embed to the webhook configured for channel.
+// Test sends a live verification card to the webhook configured for channel.
 func (n *Notifier) Test(ctx context.Context, channel notify.Channel) error {
 	targetURL := n.exactURLForChannel(channel)
 	if targetURL == "" {
 		return fmt.Errorf("%w: %s", ErrNoWebhookConfigured, channel)
 	}
 	now := n.clk.Now().UTC()
+	host := strings.TrimSpace(n.cfg.Hostname)
+	if host == "" {
+		host = "adarga-host"
+	}
+	renderer := "Components V2"
+	if n.cfg.UseLegacyEmbeds {
+		renderer = "Legacy Embed"
+	}
 	ev := notify.Event{
 		ID:       fmt.Sprintf("test:%s:%d", channel, now.UnixNano()),
 		Channel:  channel,
 		Kind:     notify.EventStartup,
-		Title:    fmt.Sprintf("Adarga Webhook Test (%s)", channel),
-		Summary:  "Test notification from `adarga notify test`. Channel delivery is operational.",
-		Hostname: "adarga-test",
+		Title:    fmt.Sprintf("Webhook Delivery Verified (%s)", channel),
+		Summary:  "Test alert triggered via `adarga notify test`. Channel routing and formatting are operational.",
+		Hostname: host,
 		Fields: []notify.Field{
+			{Name: "Host", Value: host, Inline: true},
 			{Name: "Channel", Value: channel.String(), Inline: true},
-			{Name: "Status", Value: "OK", Inline: true},
+			{Name: "Status", Value: "Operational", Inline: true},
+			{Name: "Renderer", Value: renderer, Inline: true},
 		},
 		OccurredAt: now,
 	}
-	raw, err := json.Marshal(n.buildPayload(ev))
+	return n.deliver(ctx, targetURL, ev)
+}
+
+func (n *Notifier) deliver(ctx context.Context, targetURL string, event notify.Event) error {
+	var (
+		raw []byte
+		err error
+	)
+	if n.cfg.UseLegacyEmbeds {
+		raw, err = json.Marshal(n.buildPayload(event))
+	} else {
+		targetURL = withComponentsQuery(targetURL)
+		raw, err = json.Marshal(n.buildComponentsV2Payload(event))
+	}
 	if err != nil {
-		return fmt.Errorf("marshal discord test payload: %w", err)
+		return fmt.Errorf("marshal discord payload: %w", err)
 	}
 	return n.postWithRetry(ctx, targetURL, raw)
 }
