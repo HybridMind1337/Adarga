@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	// MaxXDPFilters matches ADARGA_MAX_XDP_FILTERS in bpf/adarga_common.h.
-	MaxXDPFilters = 32
+	// MaxXDPFilters matches ADARGA_MAX_XDP_FILTERS in bpf/c/adarga_common.h.
+	MaxXDPFilters = 16
 	// MaxPayloadMatches matches ADARGA_MAX_MATCH_CLAUSES in bpf/adarga_common.h.
 	MaxPayloadMatches = 2
 	// MaxPayloadMatchLen matches ADARGA_MATCH_MAX_LEN in bpf/adarga_common.h.

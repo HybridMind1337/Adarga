@@ -85,12 +85,19 @@ static __always_inline int check_payload_clause(
 	return 1;
 }
 
-static __always_inline int match_xdp_filters(
-	void *data,
-	void *data_end,
-	const struct parsed_pkt *pkt,
+// Non-static global BPF subprograms are verified independently on Linux >= 5.6,
+// keeping total verifier instruction count tiny (~2k instead of multiplicative).
+__noinline int match_xdp_filters(
+	struct xdp_md *ctx,
+	struct parsed_pkt *pkt,
 	__u64 now_ns
 ) {
+	if (!ctx || !pkt) {
+		return 0;
+	}
+	void *data = (void *)(long)ctx->data;
+	void *data_end = (void *)(long)ctx->data_end;
+
 	for (__u32 idx = 0; idx < ADARGA_MAX_XDP_FILTERS; idx++) {
 		__u32 key = idx;
 		struct xdp_filter_rule *rule = bpf_map_lookup_elem(&xdp_filters, &key);
@@ -138,21 +145,26 @@ static __always_inline int match_xdp_filters(
 	return 0;
 }
 
-static __always_inline void maybe_emit_sample(
-	void *data,
-	void *data_end,
-	const struct parsed_pkt *pkt,
+__noinline int maybe_emit_sample(
+	struct xdp_md *ctx,
+	struct parsed_pkt *pkt,
 	__u64 now_ns
 ) {
+	if (!ctx || !pkt) {
+		return 0;
+	}
+	void *data = (void *)(long)ctx->data;
+	void *data_end = (void *)(long)ctx->data_end;
+
 	__u32 zero = 0;
 	struct sample_cfg *cfg = bpf_map_lookup_elem(&sample_config, &zero);
 	if (!cfg || cfg->sample_every == 0 || cfg->max_per_sec == 0) {
-		return;
+		return 0;
 	}
 
 	struct sample_rate_state *st = bpf_map_lookup_elem(&sample_state, &zero);
 	if (!st) {
-		return;
+		return 0;
 	}
 
 	__u64 sec = now_ns / 1000000000ULL;
@@ -162,15 +174,15 @@ static __always_inline void maybe_emit_sample(
 	}
 	st->seen++;
 	if ((st->seen % cfg->sample_every) != 0) {
-		return;
+		return 0;
 	}
 	if (st->emitted >= cfg->max_per_sec) {
-		return;
+		return 0;
 	}
 
 	struct sample_event *ev = bpf_ringbuf_reserve(&sample_ringbuf, sizeof(*ev), 0);
 	if (!ev) {
-		return;
+		return 0;
 	}
 	st->emitted++;
 
@@ -204,6 +216,7 @@ static __always_inline void maybe_emit_sample(
 	}
 
 	bpf_ringbuf_submit(ev, 0);
+	return 1;
 }
 
 SEC("xdp")
@@ -217,7 +230,7 @@ int adarga_xdp_ingress(struct xdp_md *ctx) {
 	}
 
 	__u64 now_ns = bpf_ktime_get_ns();
-	int drop = match_xdp_filters(data, data_end, &pkt, now_ns);
+	int drop = match_xdp_filters(ctx, &pkt, now_ns);
 
 	// 1. Update per-CPU port/protocol counters.
 	struct port_key pk = {
@@ -273,7 +286,7 @@ int adarga_xdp_ingress(struct xdp_md *ctx) {
 	}
 
 	// 3. Emit rate-capped adaptive sample to userspace ringbuf.
-	maybe_emit_sample(data, data_end, &pkt, now_ns);
+	maybe_emit_sample(ctx, &pkt, now_ns);
 
 	return drop ? XDP_DROP : XDP_PASS;
 }
