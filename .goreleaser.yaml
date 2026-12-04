@@ -53,7 +53,7 @@ nfpms:
     package_name: adarga
     vendor: HybridMind1337
     homepage: https://github.com/HybridMind1337/Adarga
-    maintainer: HybridMind1337 <security@hybridmind1337.dev>
+    maintainer: HybridMind1337 <security@hybridmarket.org>
     description: Autonomous, zero-config DDoS and abuse protection agent for Linux VPS hosts
     license: Apache-2.0
     formats:
