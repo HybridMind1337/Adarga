@@ -42,6 +42,17 @@ func (a *App) Run(ctx context.Context) error {
 	if a.capSrc != nil {
 		g.Go(func() error { return a.runSampleCollector(gCtx) })
 	}
+	if a.journal != nil {
+		g.Go(func() error {
+			if err := a.journal.Run(gCtx); err != nil && gCtx.Err() == nil {
+				a.log.WarnContext(gCtx, "journald stream ended", "error", err)
+			}
+			return nil
+		})
+	}
+	if a.fleetCli != nil {
+		g.Go(func() error { return a.fleetCli.Run(gCtx) })
+	}
 
 	return g.Wait()
 }
@@ -185,6 +196,11 @@ func (a *App) evaluateTick(ctx context.Context) {
 		}
 		allFindings = append(allFindings, findings...)
 	}
+	if a.journal != nil && a.sshDet != nil {
+		if jLines := a.journal.Drain(); len(jLines) > 0 {
+			allFindings = append(allFindings, a.sshDet.IngestLines(jLines, now)...)
+		}
+	}
 
 	underAttack := len(allFindings) > 0
 	a.learner.Observe("host", metrics.MetricPPS, traffic.IngressPPS, now, underAttack)
@@ -195,8 +211,28 @@ func (a *App) evaluateTick(ctx context.Context) {
 			a.log.WarnContext(ctx, "response coordinator error", "error", err)
 		}
 	}
+	a.handleCloudflareEscalation(ctx, allFindings, now)
 
 	a.publishMetrics(ctx, traffic)
+}
+
+func (a *App) handleCloudflareEscalation(ctx context.Context, findings []detect.Finding, now time.Time) {
+	if a.cfEsc == nil || !a.cfEsc.Enabled() || a.guard.ObserveOnly() || a.coord.IsDisabled() {
+		return
+	}
+	for i := range findings {
+		if findings[i].Category == detect.CategoryL7Flood {
+			if err := a.cfEsc.EngageUnderAttack(ctx, now, defaults.ShieldModeTTL); err != nil {
+				a.log.WarnContext(ctx, "cloudflare under_attack escalation failed", "error", err)
+			}
+			return
+		}
+	}
+	if restored, err := a.cfEsc.RestoreIfExpired(ctx, now); err != nil {
+		a.log.WarnContext(ctx, "cloudflare under_attack restore failed", "error", err)
+	} else if restored {
+		a.log.InfoContext(ctx, "cloudflare security level restored after fail-open TTL")
+	}
 }
 
 func (a *App) publishMetrics(ctx context.Context, traffic metrics.Snapshot) {

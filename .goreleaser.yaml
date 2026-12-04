@@ -39,6 +39,7 @@ archives:
       - deploy/adarga.service
       - deploy/adarga.logrotate
       - deploy/config.example.json
+      - deploy/grafana-dashboard.json
       - docs/runbook.md
       - docs/quickstart-bg.md
       - docs/heartbeat.md

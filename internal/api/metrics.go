@@ -67,6 +67,13 @@ func (m *MetricsServer) Update(snap MetricsSnapshot) {
 	m.mu.Unlock()
 }
 
+// Snapshot returns the most recently published telemetry snapshot.
+func (m *MetricsServer) Snapshot() MetricsSnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.snap
+}
+
 // Handler returns the strictly read-only HTTP handler (for unit testing).
 func (m *MetricsServer) Handler() http.Handler {
 	return m.server.Handler

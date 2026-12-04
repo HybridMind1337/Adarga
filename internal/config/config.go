@@ -29,18 +29,37 @@ type DiscordConfig struct {
 	LegacyEmbeds bool   `json:"legacy_embeds,omitempty"`
 }
 
+// CloudflareConfig holds optional Cloudflare API credentials for L7 edge auto-escalation.
+type CloudflareConfig struct {
+	APIToken string `json:"api_token,omitempty"`
+	ZoneID   string `json:"zone_id,omitempty"`
+}
+
+// FleetConfig configures optional multi-VPS Fleet Hub synchronization.
+type FleetConfig struct {
+	HubURL       string `json:"hub_url,omitempty"`
+	Token        string `json:"token,omitempty"`
+	NodeName     string `json:"node_name,omitempty"`
+	ShareBans    bool   `json:"share_bans,omitempty"`
+	SyncInterval int    `json:"sync_interval_seconds,omitempty"`
+}
+
 // Config captures minimal operator-supplied settings with zero mandatory tuning knobs.
 type Config struct {
-	StorePath       string        `json:"store_path,omitempty"`
-	SocketPath      string        `json:"socket_path,omitempty"`
-	MetricsAddr     string        `json:"metrics_addr,omitempty"`
-	ForensicsDir    string        `json:"forensics_dir,omitempty"`
-	ReleaseURL      string        `json:"release_url,omitempty"`
-	AbuseIPDBAPIKey string        `json:"abuseipdb_api_key,omitempty"`
-	ForceGenericXDP bool          `json:"force_generic_xdp,omitempty"`
-	ForceAFPacket   bool          `json:"force_af_packet,omitempty"`
-	ObserveOnly     bool          `json:"observe_only,omitempty"`
-	Discord         DiscordConfig `json:"discord"`
+	StorePath        string           `json:"store_path,omitempty"`
+	SocketPath       string           `json:"socket_path,omitempty"`
+	MetricsAddr      string           `json:"metrics_addr,omitempty"`
+	ForensicsDir     string           `json:"forensics_dir,omitempty"`
+	ReleaseURL       string           `json:"release_url,omitempty"`
+	AbuseIPDBAPIKey  string           `json:"abuseipdb_api_key,omitempty"`
+	GeoIPASNPath     string           `json:"geoip_asn_path,omitempty"`
+	GeoIPCountryPath string           `json:"geoip_country_path,omitempty"`
+	ForceGenericXDP  bool             `json:"force_generic_xdp,omitempty"`
+	ForceAFPacket    bool             `json:"force_af_packet,omitempty"`
+	ObserveOnly      bool             `json:"observe_only,omitempty"`
+	Discord          DiscordConfig    `json:"discord"`
+	Cloudflare       CloudflareConfig `json:"cloudflare"`
+	Fleet            FleetConfig      `json:"fleet"`
 }
 
 // Default returns a zero-config Config populated with safe Linux defaults.
@@ -85,6 +104,13 @@ func applyEnvOverrides(cfg *Config) {
 	setIfEnv(&cfg.Discord.CriticalURL, "ADARGA_DISCORD_CRITICAL")
 	setIfEnv(&cfg.Discord.WarningURL, "ADARGA_DISCORD_WARNING")
 	setIfEnv(&cfg.Discord.InfoURL, "ADARGA_DISCORD_INFO")
+	setIfEnv(&cfg.GeoIPASNPath, "ADARGA_GEOIP_ASN_PATH")
+	setIfEnv(&cfg.GeoIPCountryPath, "ADARGA_GEOIP_COUNTRY_PATH")
+	setIfEnv(&cfg.Cloudflare.APIToken, "ADARGA_CLOUDFLARE_TOKEN")
+	setIfEnv(&cfg.Cloudflare.ZoneID, "ADARGA_CLOUDFLARE_ZONE_ID")
+	setIfEnv(&cfg.Fleet.HubURL, "ADARGA_FLEET_HUB_URL")
+	setIfEnv(&cfg.Fleet.Token, "ADARGA_FLEET_TOKEN")
+	setIfEnv(&cfg.Fleet.NodeName, "ADARGA_FLEET_NODE_NAME")
 }
 
 func setIfEnv(dst *string, envKey string) {

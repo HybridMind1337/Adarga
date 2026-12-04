@@ -1,0 +1,265 @@
+package fleet
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hybridmind1337/adarga/internal/api"
+	"github.com/hybridmind1337/adarga/internal/defaults"
+	"github.com/hybridmind1337/adarga/internal/kit/clock"
+	"github.com/hybridmind1337/adarga/internal/kit/logx"
+	"github.com/hybridmind1337/adarga/internal/respond"
+)
+
+const maxClientRespBytes = 512 * 1024
+
+// ClientOptions configures the agent-side Fleet Hub synchronization worker.
+type ClientOptions struct {
+	HubURL       string
+	Token        string
+	NodeName     string
+	HostIP       string
+	Version      string
+	ShareBans    bool
+	SyncInterval time.Duration
+	StatusFn     func(context.Context) api.StatusSnapshot
+	MetricsFn    func() api.MetricsSnapshot
+	Coordinator  respond.Coordinator
+	Clock        clock.Clock
+	Logger       *slog.Logger
+	HTTPClient   *http.Client
+}
+
+// Client pushes live node telemetry and locally confirmed bans to the Fleet Hub,
+// and applies peer-reported bans safely through the local respond.Coordinator
+// (which always enforces local firewall.Guard, local whitelist, and fail-open TTL).
+type Client struct {
+	hubURL       string
+	token        string
+	nodeName     string
+	hostIP       string
+	version      string
+	shareBans    bool
+	syncInterval time.Duration
+	statusFn     func(context.Context) api.StatusSnapshot
+	metricsFn    func() api.MetricsSnapshot
+	coord        respond.Coordinator
+	clk          clock.Clock
+	log          *slog.Logger
+	httpClient   *http.Client
+
+	mu      sync.Mutex
+	applied map[netip.Prefix]time.Time
+}
+
+// NewClient constructs a Fleet sync client. Returns nil if HubURL or Token is empty.
+func NewClient(opts ClientOptions) *Client {
+	hubURL := strings.TrimRight(strings.TrimSpace(opts.HubURL), "/")
+	token := strings.TrimSpace(opts.Token)
+	if hubURL == "" || token == "" {
+		return nil
+	}
+	interval := opts.SyncInterval
+	if interval <= 0 {
+		interval = DefaultSyncInterval
+	}
+	clk := opts.Clock
+	if clk == nil {
+		clk = clock.NewReal()
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	httpClient := opts.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaults.HTTPClientTimeout}
+	}
+	return &Client{
+		hubURL:       hubURL,
+		token:        token,
+		nodeName:     opts.NodeName,
+		hostIP:       opts.HostIP,
+		version:      opts.Version,
+		shareBans:    opts.ShareBans,
+		syncInterval: interval,
+		statusFn:     opts.StatusFn,
+		metricsFn:    opts.MetricsFn,
+		coord:        opts.Coordinator,
+		clk:          clk,
+		log:          logger,
+		httpClient:   httpClient,
+		applied:      make(map[netip.Prefix]time.Time),
+	}
+}
+
+// Run executes periodic Fleet Hub sync ticks until ctx is cancelled.
+func (c *Client) Run(ctx context.Context) error {
+	if c == nil {
+		return nil
+	}
+	if err := c.SyncOnce(ctx); err != nil {
+		c.log.WarnContext(ctx, "initial fleet sync failed", "error", err)
+	}
+	ticker := time.NewTicker(c.syncInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if err := c.SyncOnce(ctx); err != nil {
+				c.log.WarnContext(ctx, "fleet sync failed", "error", err)
+			}
+		}
+	}
+}
+
+// SyncOnce performs one heartbeat + shared-ban exchange with the Fleet Hub.
+func (c *Client) SyncOnce(ctx context.Context) error {
+	now := c.clk.Now().UTC()
+	reqPayload := c.buildSyncRequest(ctx, now)
+
+	raw, err := json.Marshal(reqPayload)
+	if err != nil {
+		return fmt.Errorf("marshal fleet sync: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.hubURL+"/api/v1/sync", bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("build fleet sync request: %w", err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+c.token)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return errors.New(logx.RedactString(fmt.Sprintf("fleet hub request failed: %v", err)))
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxClientRespBytes))
+	if readErr != nil {
+		return fmt.Errorf("read fleet sync response: %w", readErr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return errors.New(logx.RedactString(fmt.Sprintf("fleet hub HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))))
+	}
+
+	var syncResp SyncResponse
+	if unmarshalErr := json.Unmarshal(body, &syncResp); unmarshalErr != nil {
+		return fmt.Errorf("decode fleet sync response: %w", unmarshalErr)
+	}
+
+	c.applyCommand(ctx, syncResp.Command)
+	c.applySharedBans(ctx, syncResp.Bans, now)
+	return nil
+}
+
+func (c *Client) buildSyncRequest(ctx context.Context, now time.Time) SyncRequest {
+	hb := NodeHeartbeat{
+		Name:     c.nodeName,
+		HostIP:   c.hostIP,
+		Version:  c.version,
+		LastSeen: now,
+		Online:   true,
+	}
+	if c.statusFn != nil {
+		st := c.statusFn(ctx)
+		hb.FirewallBackend = st.FirewallBackend
+		hb.CaptureMode = st.CaptureMode
+		hb.EgressMode = st.EgressMode
+		hb.ObserveOnly = st.ObserveOnly
+		hb.ProtectionDisabled = st.ProtectionDisabled
+		hb.ActiveBans = st.ActiveBans
+		hb.UptimeSeconds = int64(st.Uptime.Seconds())
+	}
+	if c.metricsFn != nil {
+		m := c.metricsFn()
+		hb.IngressPPS = m.IngressPPS
+		hb.IngressBPS = m.IngressBPS
+		hb.EgressPPS = m.EgressPPS
+	}
+
+	var localBans []SharedBan
+	if c.shareBans && c.coord != nil {
+		if recs, err := c.coord.ListBans(ctx); err == nil {
+			for i := range recs {
+				rec := &recs[i]
+				if !rec.ExpiresAt.After(now) || strings.HasPrefix(rec.Rule.Reason, FleetReasonPrefix) {
+					continue
+				}
+				localBans = append(localBans, SharedBan{
+					Prefix:     rec.Rule.Prefix,
+					Direction:  rec.Rule.Direction,
+					Reason:     rec.Rule.Reason,
+					SourceNode: c.nodeName,
+					CreatedAt:  now,
+					ExpiresAt:  rec.ExpiresAt,
+				})
+			}
+		}
+	}
+	return SyncRequest{Node: hb, LocalBans: localBans}
+}
+
+func (c *Client) applyCommand(ctx context.Context, cmd *NodeCommand) {
+	if cmd == nil || c.coord == nil {
+		return
+	}
+	switch cmd.Action {
+	case "panic":
+		if err := c.coord.Panic(ctx); err != nil {
+			c.log.WarnContext(ctx, "fleet panic command failed", "error", err)
+		}
+	case "resume":
+		if err := c.coord.Resume(ctx); err != nil {
+			c.log.WarnContext(ctx, "fleet resume command failed", "error", err)
+		}
+	}
+}
+
+func (c *Client) applySharedBans(ctx context.Context, bans []SharedBan, now time.Time) {
+	if c.coord == nil || c.coord.IsDisabled() {
+		return
+	}
+	c.mu.Lock()
+	for pfx, exp := range c.applied {
+		if !exp.After(now) {
+			delete(c.applied, pfx)
+		}
+	}
+	c.mu.Unlock()
+
+	for _, ban := range bans {
+		if ban.SourceNode == c.nodeName || !ban.Prefix.IsValid() || !ban.ExpiresAt.After(now) {
+			continue
+		}
+		c.mu.Lock()
+		prevExp, seen := c.applied[ban.Prefix]
+		c.mu.Unlock()
+		if seen && !ban.ExpiresAt.After(prevExp) {
+			continue
+		}
+
+		ttl := min(ban.ExpiresAt.Sub(now), defaults.MaxRuleTTL)
+		reason := fmt.Sprintf("%s%s: %s", FleetReasonPrefix, ban.SourceNode, ban.Reason)
+		if err := c.coord.ManualBan(ctx, ban.Prefix, ban.Direction, ttl, reason); err != nil {
+			c.log.DebugContext(ctx, "skipped fleet shared ban (local guard/whitelist)", "prefix", ban.Prefix, "error", err)
+			continue
+		}
+		c.mu.Lock()
+		c.applied[ban.Prefix] = ban.ExpiresAt
+		c.mu.Unlock()
+	}
+}

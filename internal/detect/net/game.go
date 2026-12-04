@@ -36,9 +36,11 @@ func (d *GameQueryDetector) Evaluate(_ context.Context, snap detect.Snapshot) ([
 		portRates[pr.Key] = pr
 	}
 
+	checkedUDPPorts := make(map[uint16]struct{})
 	for _, svc := range snap.Inventory.Services {
 		switch svc.Protocol {
 		case protocol.ProtocolGoldSrc, protocol.ProtocolSource:
+			checkedUDPPorts[svc.Port] = struct{}{}
 			if f, ok := d.evalValveService(snap, portRates, svc.Port, svc.Protocol); ok {
 				findings = append(findings, f)
 			}
@@ -51,7 +53,81 @@ func (d *GameQueryDetector) Evaluate(_ context.Context, snap detect.Snapshot) ([
 		}
 	}
 
+	// Zero-config detection of FiveM, RakNet (Bedrock/Rust), and WireGuard handshake floods
+	// on any active ingress UDP port without requiring prior static configuration.
+	for key, pr := range portRates {
+		if key.Direction != protocol.DirectionIngress || key.Transport != protocol.TransportUDP || pr.PPS < defaults.MinGameQueryFloorPPS {
+			continue
+		}
+		if _, already := checkedUDPPorts[key.DstPort]; already {
+			continue
+		}
+		if f, ok := d.evalExtendedUDPPort(snap, pr); ok {
+			findings = append(findings, f)
+		}
+	}
+
 	return findings, nil
+}
+
+func (d *GameQueryDetector) evalExtendedUDPPort(snap detect.Snapshot, pr metrics.PortRate) (detect.Finding, bool) {
+	const udpHeaderBytes = 28
+	total := 0
+	counts := make(map[string]int)
+	for i := range snap.Samples {
+		s := snap.Samples[i]
+		if s.Direction != protocol.DirectionIngress || s.Transport != protocol.TransportUDP || s.DstPort != pr.Key.DstPort {
+			continue
+		}
+		total++
+		var l4Len uint16
+		if s.Length > udpHeaderBytes {
+			l4Len = s.Length - udpHeaderBytes
+		}
+		if label := protocol.ClassifyUDPQuery(s.Payload[:s.PayloadLen], l4Len); label != "" {
+			counts[label]++
+		}
+	}
+	if total < minGameSamplesForRatio || len(counts) == 0 {
+		return detect.Finding{}, false
+	}
+
+	var topLabel string
+	var topCount int
+	for lbl, cnt := range counts {
+		if cnt > topCount {
+			topLabel, topCount = lbl, cnt
+		}
+	}
+	estQPS := pr.PPS * (float64(topCount) / float64(total))
+	svcID := fmt.Sprintf("udp:%d", pr.Key.DstPort)
+	chk := evalBaselineThreshold(snap, svcID, metrics.MetricGameQueryPPS, estQPS, defaults.MinGameQueryFloorPPS)
+	if !chk.triggered {
+		return detect.Finding{}, false
+	}
+
+	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportUDP, pr.Key.DstPort)
+	return detect.Finding{
+		Detector:  d.Name(),
+		Category:  detect.CategoryGameQuery,
+		Severity:  chk.severity,
+		ServiceID: svcID,
+		DstPort:   pr.Key.DstPort,
+		Transport: protocol.TransportUDP,
+		Direction: protocol.DirectionIngress,
+		Sources:   sources,
+		Spoofed:   spoofed,
+		Evidence: detect.Evidence{
+			Metric:      metrics.MetricGameQueryPPS,
+			Observed:    estQPS,
+			Baseline:    chk.baseline,
+			BaselineMAD: chk.mad,
+			Threshold:   chk.threshold,
+			Confidence:  chk.confidence,
+			Summary:     fmt.Sprintf("%s UDP query/handshake flood on UDP:%d: ~%.0f pps (%d/%d sampled)", topLabel, pr.Key.DstPort, estQPS, topCount, total),
+		},
+		Timestamp: snap.At,
+	}, true
 }
 
 func (d *GameQueryDetector) evalValveService(

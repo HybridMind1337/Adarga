@@ -202,3 +202,27 @@ func TestSSHDetectorEvaluateViaInventoryLogs(t *testing.T) {
 		t.Fatalf("second Evaluate = (%+v, %v), want 1 finding on discovered port 2200", findings, err)
 	}
 }
+
+func TestParseJournaldJSONLineAndSSHIngest(t *testing.T) {
+	t.Parallel()
+
+	raw := `{"_SYSTEMD_UNIT":"sshd.service","MESSAGE":"Failed password for invalid user root from 198.51.100.66 port 50123 ssh2"}`
+	msg, ok := detlog.ParseJournaldJSONLine(raw)
+	if !ok || !strings.Contains(msg, "198.51.100.66") {
+		t.Fatalf("ParseJournaldJSONLine = (%q, %v), want parsed SSH message", msg, ok)
+	}
+	if _, badOK := detlog.ParseJournaldJSONLine("not-json"); badOK {
+		t.Fatal("expected non-JSON line to return ok=false")
+	}
+
+	det := detlog.NewSSHDetector(22)
+	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	lines := make([]string, 0, defaults.SSHBruteMaxFailures)
+	for range defaults.SSHBruteMaxFailures {
+		lines = append(lines, msg)
+	}
+	findings := det.IngestLines(lines, now)
+	if len(findings) != 1 || findings[0].Category != detect.CategorySSHBrute {
+		t.Fatalf("IngestLines from journald = %+v, want 1 SSHBrute finding", findings)
+	}
+}

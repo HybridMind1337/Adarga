@@ -42,12 +42,14 @@ type Engine struct {
 	client *http.Client
 	log    *slog.Logger
 
-	mu      sync.RWMutex
-	feeds   map[FeedID][]netip.Prefix
-	locals  *bart.Table[struct{}]
-	intel   *bart.Table[uint8]
-	bogons  *bart.Table[uint8]
-	torExit *bart.Table[struct{}]
+	mu        sync.RWMutex
+	feeds     map[FeedID][]netip.Prefix
+	locals    *bart.Table[struct{}]
+	intel     *bart.Table[uint8]
+	bogons    *bart.Table[uint8]
+	torExit   *bart.Table[struct{}]
+	asnDB     *MMDBReader
+	countryDB *MMDBReader
 }
 
 // NewEngine constructs an intel Engine pre-seeded with built-in IANA bogon ranges
@@ -85,8 +87,28 @@ func NewEngine(cfg Config) *Engine {
 	}
 	e.seedBogons()
 	e.SetLocalSubnets(cfg.LocalSubnets)
+	e.loadGeoIP(cfg.GeoIPASNPath, cfg.GeoIPCountryPath)
 	e.rebuildTablesLocked()
 	return e
+}
+
+func (e *Engine) loadGeoIP(asnPath, countryPath string) {
+	if asnPath != "" {
+		db, err := OpenMMDB(asnPath)
+		if err != nil {
+			e.log.Warn("GeoIP ASN database unavailable; ASN enrichment disabled", "path", asnPath, "error", err)
+		} else {
+			e.asnDB = db
+		}
+	}
+	if countryPath != "" {
+		db, err := OpenMMDB(countryPath)
+		if err != nil {
+			e.log.Warn("GeoIP Country database unavailable; country enrichment disabled", "path", countryPath, "error", err)
+		} else {
+			e.countryDB = db
+		}
+	}
 }
 
 // SetLocalSubnets atomically updates locally connected host/Docker subnets that
@@ -234,6 +256,17 @@ func (e *Engine) CheckOnInterface(ip netip.Addr, isPublicInterface bool) Match {
 		if _, isTor := e.torExit.Lookup(ip); isTor {
 			m.TorExit = true
 			m.Feeds = append(m.Feeds, FeedTorExits)
+		}
+	}
+	if e.asnDB != nil {
+		if asn, org, ok := e.asnDB.LookupASN(ip); ok {
+			m.ASN = asn
+			m.ASOrg = org
+		}
+	}
+	if e.countryDB != nil {
+		if iso, ok := e.countryDB.LookupCountry(ip); ok {
+			m.Country = iso
 		}
 	}
 	return m

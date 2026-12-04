@@ -118,6 +118,7 @@ func mergeContainerHostBindings(
 		idxByID[s.ID] = i
 	}
 
+	var toProbe []int
 	for _, c := range containers {
 		for _, binding := range c.Ports {
 			if binding.HostPort == 0 {
@@ -137,11 +138,21 @@ func mergeContainerHostBindings(
 				Protocol:  protocol.ProtocolUnknown,
 				Container: c.Name,
 			}
-			applyProbeResult(ctx, &svc, reg, cache)
-			idxByID[id] = len(services)
+			newIdx := len(services)
+			idxByID[id] = newIdx
 			services = append(services, svc)
+			if cache != nil {
+				if cached, ok := cache[id]; ok {
+					applyCachedProbe(&services[newIdx], cached)
+					continue
+				}
+			}
+			if reg != nil {
+				toProbe = append(toProbe, newIdx)
+			}
 		}
 	}
+	probeServicesConcurrent(ctx, services, toProbe, reg, cache)
 
 	return services
 }

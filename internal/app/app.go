@@ -15,10 +15,11 @@ import (
 	"github.com/hybridmind1337/adarga/internal/config"
 	"github.com/hybridmind1337/adarga/internal/detect"
 	_ "github.com/hybridmind1337/adarga/internal/detect/host" // Register host integrity detector.
-	_ "github.com/hybridmind1337/adarga/internal/detect/log"  // Register SSH/Web log detectors.
-	_ "github.com/hybridmind1337/adarga/internal/detect/net"  // Register L3/L4 & game detectors.
+	detlog "github.com/hybridmind1337/adarga/internal/detect/log"
+	_ "github.com/hybridmind1337/adarga/internal/detect/net" // Register L3/L4 & game detectors.
 	"github.com/hybridmind1337/adarga/internal/discovery"
 	"github.com/hybridmind1337/adarga/internal/firewall"
+	"github.com/hybridmind1337/adarga/internal/fleet"
 	"github.com/hybridmind1337/adarga/internal/forensics"
 	"github.com/hybridmind1337/adarga/internal/intel"
 	"github.com/hybridmind1337/adarga/internal/kit/clock"
@@ -71,6 +72,10 @@ type App struct {
 	control   *api.ControlServer
 	metricsS  *api.MetricsServer
 	upd       *updater.Client
+	cfEsc     *respond.CloudflareEscalator
+	journal   *detlog.JournaldStream
+	sshDet    *detlog.SSHDetector
+	fleetCli  *fleet.Client
 
 	invMu   sync.RWMutex
 	inv     discovery.Inventory
@@ -212,7 +217,27 @@ func (a *App) initEngines(ctx context.Context, opts Options) error {
 		return fmt.Errorf("init learn engine: %w", err)
 	}
 	a.learner = learner
+	if capErr := a.initCapture(ctx, opts); capErr != nil {
+		return capErr
+	}
 
+	a.intelEng = intel.NewEngine(intel.Config{
+		GeoIPASNPath:     opts.Config.GeoIPASNPath,
+		GeoIPCountryPath: opts.Config.GeoIPCountryPath,
+		Whitelist:        a.wl,
+		LocalSubnets:     a.inv.Network.LocalSubnets,
+		Store:            a.st,
+		Logger:           a.log,
+	})
+	if _, cacheErr := a.intelEng.LoadCache(ctx); cacheErr != nil {
+		a.log.WarnContext(ctx, "threat intel cache load warning", "error", cacheErr)
+	}
+	a.incRepo = forensics.NewIncidentRepository(a.st)
+	a.initOptionalIntegrations(opts)
+	return nil
+}
+
+func (a *App) initCapture(ctx context.Context, opts Options) error {
 	a.capSrc = opts.CaptureSource
 	if a.capSrc == nil && a.inv.Network.PrimaryInterface != "" {
 		opened, capErr := capture.Open(ctx, capture.Options{
@@ -235,18 +260,54 @@ func (a *App) initEngines(ctx context.Context, opts Options) error {
 		}
 		a.collector = col
 	}
+	return nil
+}
 
-	a.intelEng = intel.NewEngine(intel.Config{
-		Whitelist:    a.wl,
-		LocalSubnets: a.inv.Network.LocalSubnets,
-		Store:        a.st,
+func (a *App) initOptionalIntegrations(opts Options) {
+	a.cfEsc = respond.NewCloudflareEscalator(
+		opts.Config.Cloudflare.APIToken,
+		opts.Config.Cloudflare.ZoneID,
+		"",
+		nil,
+	)
+	for _, det := range a.detectors {
+		if sd, ok := det.(*detlog.SSHDetector); ok {
+			a.sshDet = sd
+			break
+		}
+	}
+	if a.sshDet != nil && hasJournaldLog(a.inv) {
+		a.journal = detlog.NewJournaldStream("ssh", "sshd")
+	}
+
+	nodeName := opts.Config.Fleet.NodeName
+	if nodeName == "" {
+		nodeName = a.host.Hostname
+	}
+	syncInterval := time.Duration(opts.Config.Fleet.SyncInterval) * time.Second
+	a.fleetCli = fleet.NewClient(fleet.ClientOptions{
+		HubURL:       opts.Config.Fleet.HubURL,
+		Token:        opts.Config.Fleet.Token,
+		NodeName:     nodeName,
+		HostIP:       a.host.HostIP,
+		Version:      a.version,
+		ShareBans:    opts.Config.Fleet.ShareBans,
+		SyncInterval: syncInterval,
+		StatusFn:     a.Status,
+		MetricsFn:    a.metricsS.Snapshot,
+		Coordinator:  a.coord,
+		Clock:        a.clk,
 		Logger:       a.log,
 	})
-	if _, cacheErr := a.intelEng.LoadCache(ctx); cacheErr != nil {
-		a.log.WarnContext(ctx, "threat intel cache load warning", "error", cacheErr)
+}
+
+func hasJournaldLog(inv discovery.Inventory) bool {
+	for _, src := range inv.Logs {
+		if src.Format == discovery.LogFormatJournald {
+			return true
+		}
 	}
-	a.incRepo = forensics.NewIncidentRepository(a.st)
-	return nil
+	return false
 }
 
 func (a *App) initAPIsAndUpdater(opts Options) {

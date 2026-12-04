@@ -62,6 +62,8 @@ func NewRootCmd(opts RootOptions) *cobra.Command {
 		newInstallCmd(out),
 		newUninstallCmd(out),
 		newDiscoverCmd(out),
+		newDoctorCmd(out),
+		newHubCmd(out),
 		newStatusCmd(getClient, out),
 		newIncidentsCmd(getClient, out),
 		newBanCmd(getClient, out),

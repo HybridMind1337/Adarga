@@ -102,14 +102,16 @@ type Lookup interface {
 
 // Config configures feed URLs, precedence exemptions, HTTP client, and bbolt caching.
 type Config struct {
-	SpamhausV4URL   string
-	SpamhausV6URL   string
-	FireHOLURL      string
-	TorExitURL      string
-	MinValidEntries int
-	Whitelist       *whitelist.List
-	LocalSubnets    []netip.Prefix
-	Store           *store.Store
-	HTTPClient      *http.Client
-	Logger          *slog.Logger
+	SpamhausV4URL    string
+	SpamhausV6URL    string
+	FireHOLURL       string
+	TorExitURL       string
+	GeoIPASNPath     string
+	GeoIPCountryPath string
+	MinValidEntries  int
+	Whitelist        *whitelist.List
+	LocalSubnets     []netip.Prefix
+	Store            *store.Store
+	HTTPClient       *http.Client
+	Logger           *slog.Logger
 }

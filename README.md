@@ -32,15 +32,16 @@ Adarga requires no manual threshold tuning or rule authoring. At startup it disc
 
 | Layer | Implementation | Key Properties |
 | --- | --- | --- |
-| **Zero-Config Discovery** | OS, kernel, virtualization, NIC link speed, listening sockets, Docker/Pterodactyl containers, logs, active SSH admin sessions | Active protocol probes (`A2S_INFO`, Minecraft SLP, HTTP, SSH); strictly read-only (`GET`-only) Docker Unix socket client; host port binding awareness |
+| **Zero-Config Discovery** | OS, kernel, virtualization, NIC link speed, listening sockets, Docker/Pterodactyl containers, logs, active SSH admin sessions | Parallel bounded protocol probes (`A2S_INFO`, Minecraft SLP, HTTP, SSH); strictly read-only (`GET`-only) Docker Unix socket client; `adarga doctor` kernel & sysctl diagnostics |
 | **Kernel-Aggregated Capture** | Embedded XDP ingress + TC egress (`TCX` on kernels >= 6.6, `clsact` fallback) + pure-Go `AF_PACKET TPACKET_V3` fallback | Per-CPU kernel counters, bounded `BPF_MAP_TYPE_LRU_HASH` talkers, rate-capped `BPF_MAP_TYPE_RINGBUF` sampling, zero CGO (`libpcap` not required) |
 | **Adaptive Baseline & Reputation** | Hierarchical seasonal model (`global` -> `24h` -> `168h`), O(1)-memory P² quantiles + streaming MAD + EWMA | 3-layer baseline poisoning guard (attack freeze, outlier rejection, slow-ramp growth cap); bounded-LRU reputation created **only** after proven TCP (`conntrack ASSURED`) or game challenge handshakes |
-| **L3/L4, Game & Signature Engine** | Volumetric, NIC uplink over-capacity, TCP SYN, UDP/amplification, ICMP, GoldSrc/Source A2S & Minecraft query floods, conntrack exhaustion, port scan | Automatic statistical `offset + value + mask` XDP signature extraction gated at >= 80% attack recall and <= 1% baseline false-positive rate |
-| **Log & Host Compromise Detection** | SSH brute force, web login brute force, L7 HTTP flood (per-IP, per-URL, per-User-Agent), trusted CDN real-IP resolution, host integrity & egress abuse | Rotation-safe log tailer, Cloudflare-verified XFF parsing (anti-spoofing), `/etc/passwd`/UID-0, cron/systemd, SUID, critical binary SHA-256, rogue CPU, outbound SMTP/scan detection |
+| **L3/L4, Game & Signature Engine** | Volumetric, NIC uplink over-capacity, TCP SYN, UDP/amplification, ICMP, GoldSrc/Source A2S, Minecraft, FiveM, RakNet (Bedrock/Rust), WireGuard handshake floods, conntrack exhaustion, port scan | Automatic statistical `offset + value + mask` XDP signature extraction gated at >= 80% attack recall and <= 1% baseline false-positive rate |
+| **Log, Journald & Host Detection** | SSH brute force (auth.log + zero-CGO native `journald` stream), web login brute force, L7 HTTP flood (per-IP, per-URL, per-User-Agent), trusted CDN real-IP resolution, host integrity & egress abuse | Rotation-safe log tailer + `journalctl --output=json` streaming, Cloudflare-verified XFF parsing + optional Cloudflare API Under Attack Mode auto-escalation with fail-open TTL, host integrity & outbound SMTP/scan detection |
 | **Container-Safe Firewall** | `nftables` (`table inet adarga`) and `iptables + ipset` (`hash:net timeout`) | Pre-DNAT `raw PREROUTING (-300)` ingress + `FORWARD`/`OUTPUT` egress (protects both host and DNAT'd Docker/Pterodactyl containers); two-stage host & container `SYNPROXY` |
 | **Escalation & Safety Guard** | 6-level escalation ladder (`0` observe -> `5` over-capacity), ban-rate circuit breaker, IPv6 `/64` normalization, non-spoofed `/24` consolidation | Every rule validated by `firewall.Guard` + kernel allow sets (`adarga_allow_v4/v6`); persistent `panic` / `resume` state across restarts |
-| **Threat Intel & Forensics** | Spamhaus DROP v4/v6 JSON, FireHOL level1, public-NIC-only bogons, Tor exit flag, optional TCP-only AbuseIPDB, PCAP ring dump | Whitelist and local/Docker subnets always override feeds; offline `bbolt` cache; 256 MiB disk-rotated Wireshark `.pcap` dumps + incident timelines (TTD/TTM) |
-| **Discord Alerting & Signed Updates** | Multi-channel (`critical`/`warning`/`info`) rich embeds, ban aggregation, persistent `bbolt` critical queue, HTTP 429 `Retry-After`, minisign Ed25519 self-updater | Zero lost critical alerts across restarts; strict SemVer anti-downgrade; atomic binary swap + paired binary and pre-migration DB rollback |
+| **Threat Intel, GeoIP & Forensics** | Spamhaus DROP v4/v6 JSON, FireHOL level1, public-NIC-only bogons, Tor exit flag, pure-Go local MaxMind `.mmdb` GeoIP/ASN reader, optional TCP-only AbuseIPDB, PCAP ring dump | Whitelist and local/Docker subnets always override feeds; offline `bbolt` cache; 256 MiB disk-rotated Wireshark `.pcap` dumps + incident timelines (TTD/TTM) + ready-to-import Grafana dashboard (`deploy/grafana-dashboard.json`) |
+| **Discord Components V2 & Signed Updates** | Multi-channel (`critical`/`warning`/`info`) Discord Components V2 cards, ban aggregation, persistent `bbolt` critical queue, HTTP 429 `Retry-After`, minisign Ed25519 self-updater | Zero lost critical alerts across restarts; strict SemVer anti-downgrade; atomic binary swap + paired binary and pre-migration DB rollback; Sigstore Cosign + SLSA provenance |
+| **Multi-VPS Fleet Hub & SOC UI** | Built-in `adarga hub` coordinator, embedded zero-dependency dark SOC Web Dashboard, Bearer-authenticated cross-VPS banlist sync & remote panic/resume | Shared TTL-bounded bans across multiple VPS nodes while every receiving node strictly enforces its own local `firewall.Guard`, local whitelist, and fail-open kernel TTLs |
 
 ---
 
@@ -101,10 +102,14 @@ docker pull ghcr.io/hybridmind1337/adarga-build:latest
 # Install on a Linux VPS (hardened systemd unit, logrotate, active SSH admin lock-in)
 sudo ./deploy/install.sh ./bin/adarga
 
-# Inspect live daemon status, discovered environment, and recent incidents
+# Inspect live daemon status, host diagnostics, discovered environment, and recent incidents
 adarga status
+adarga doctor
 adarga discover
 adarga incidents
+
+# Start the Multi-VPS Fleet Hub and embedded SOC Web Dashboard
+ADARGA_FLEET_TOKEN="<strong-random-token>" adarga hub --listen 0.0.0.0:9478
 
 # Temporarily ban an IP or CIDR (ingress or egress; IPv6 automatically normalized to minimum /64)
 adarga ban 198.51.100.42 --ttl 15m --direction ingress --reason "confirmed abuse"

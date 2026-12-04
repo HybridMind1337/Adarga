@@ -3,9 +3,23 @@
   "socket_path": "/run/adarga/adarga.sock",
   "metrics_addr": "127.0.0.1:9477",
   "forensics_dir": "/var/lib/adarga/pcaps",
+  "geoip_asn_path": "",
+  "geoip_country_path": "",
   "discord": {
     "critical_url": "",
     "warning_url": "",
-    "info_url": ""
+    "info_url": "",
+    "legacy_embeds": false
+  },
+  "cloudflare": {
+    "api_token": "",
+    "zone_id": ""
+  },
+  "fleet": {
+    "hub_url": "",
+    "token": "",
+    "node_name": "",
+    "share_bans": true,
+    "sync_interval_seconds": 15
   }
 }

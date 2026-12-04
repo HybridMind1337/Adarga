@@ -133,6 +133,63 @@ func TestSYNUDPICMPAndGameDetectors(t *testing.T) {
 	}
 }
 
+func TestGameQueryDetectsFiveMRakNetAndWireGuardFloods(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+
+	fiveMPayload := []byte("\xff\xff\xff\xffgetinfo xyz")
+	rakNetPayload := []byte{
+		0x01, 0, 0, 0, 0, 0, 0, 0, 1,
+		0x00, 0xff, 0xff, 0x00, 0xfe, 0xfe, 0xfe, 0xfe,
+		0xfd, 0xfd, 0xfd, 0xfd, 0x12, 0x34, 0x56, 0x78,
+	}
+	wgPayload := make([]byte, 148)
+	wgPayload[0] = 0x01
+
+	makeSample := func(port uint16, payload []byte) capture.PacketSample {
+		s := capture.PacketSample{
+			SrcIP:     netip.MustParseAddr("198.51.100.77"),
+			DstPort:   port,
+			Transport: protocol.TransportUDP,
+			Direction: protocol.DirectionIngress,
+			Length:    uint16(len(payload)) + 28,
+		}
+		s.PayloadLen = uint8(copy(s.Payload[:], payload))
+		return s
+	}
+
+	samples := make([]capture.PacketSample, 0, 30)
+	for range 10 {
+		samples = append(samples,
+			makeSample(30120, fiveMPayload),
+			makeSample(19132, rakNetPayload),
+			makeSample(51820, wgPayload),
+		)
+	}
+
+	snap := detect.Snapshot{
+		At: now,
+		Traffic: metrics.Snapshot{
+			Ports: []metrics.PortRate{
+				{Key: metrics.PortKey{DstPort: 30120, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress}, PPS: 1200},
+				{Key: metrics.PortKey{DstPort: 19132, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress}, PPS: 1200},
+				{Key: metrics.PortKey{DstPort: 51820, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress}, PPS: 1200},
+			},
+		},
+		Samples: samples,
+	}
+
+	findings, err := detnet.NewGameQueryDetector().Evaluate(ctx, snap)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if len(findings) != 3 {
+		t.Fatalf("expected 3 findings (FiveM, RakNet, WireGuard), got %d: %+v", len(findings), findings)
+	}
+}
+
 func TestConntrackAndPortScanWithSelfProbeExclusion(t *testing.T) {
 	t.Parallel()
 

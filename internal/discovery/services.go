@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/hybridmind1337/adarga/internal/discovery/probe"
 	"github.com/hybridmind1337/adarga/internal/kit/netx"
@@ -27,6 +28,7 @@ const (
 	ipv6HexBytes           = 16
 	ipv6Words              = 4
 	ipv6WordBytes          = 4
+	maxConcurrentProbes    = 8
 )
 
 // ProcOwner maps a Linux socket inode to its owning process metadata.
@@ -167,11 +169,12 @@ func CollectServices(
 		order = append(order, id)
 	}
 
-	services := make([]ServiceInfo, 0, len(order))
-	for _, id := range order {
+	services := make([]ServiceInfo, len(order))
+	var uncached []int
+	for i, id := range order {
 		sock := byID[id]
 		owner := owners[sock.Inode]
-		svc := ServiceInfo{
+		services[i] = ServiceInfo{
 			ID:        id,
 			BindAddr:  sock.LocalAddr,
 			Port:      sock.LocalPort,
@@ -180,38 +183,61 @@ func CollectServices(
 			PID:       owner.PID,
 			Process:   owner.Comm,
 		}
-		applyProbeResult(ctx, &svc, reg, cache)
-		services = append(services, svc)
-	}
-
-	return services
-}
-
-func applyProbeResult(ctx context.Context, svc *ServiceInfo, reg *probe.Registry, cache map[string]probe.Result) {
-	if cache != nil {
-		if cached, ok := cache[svc.ID]; ok {
-			if cached.Confirmed {
-				svc.Protocol = cached.Protocol
-				svc.Confirmed = true
-				svc.Banner = cached.Banner
-				svc.Attributes = cached.Attributes
+		if cache != nil {
+			if cached, ok := cache[id]; ok {
+				applyCachedProbe(&services[i], cached)
+				continue
 			}
-			return
+		}
+		if reg != nil {
+			uncached = append(uncached, i)
 		}
 	}
 
-	if reg == nil {
-		return
-	}
+	probeServicesConcurrent(ctx, services, uncached, reg, cache)
+	return services
+}
 
-	target := ProbeTargetAddr(svc.BindAddr, svc.Port)
-	res, err := reg.ProbeAddr(ctx, target, svc.Transport)
-	if err != nil {
+func probeServicesConcurrent(
+	ctx context.Context,
+	services []ServiceInfo,
+	indices []int,
+	reg *probe.Registry,
+	cache map[string]probe.Result,
+) {
+	if len(indices) == 0 || reg == nil {
 		return
 	}
-	if cache != nil {
-		cache[svc.ID] = res
+	sem := make(chan struct{}, min(len(indices), maxConcurrentProbes))
+	var (
+		wg      sync.WaitGroup
+		cacheMu sync.Mutex
+	)
+	for _, idx := range indices {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			svc := &services[i]
+			target := ProbeTargetAddr(svc.BindAddr, svc.Port)
+			res, err := reg.ProbeAddr(ctx, target, svc.Transport)
+			if err != nil {
+				return
+			}
+			if cache != nil {
+				cacheMu.Lock()
+				cache[svc.ID] = res
+				cacheMu.Unlock()
+			}
+			applyCachedProbe(svc, res)
+		}(idx)
 	}
+	wg.Wait()
+}
+
+func applyCachedProbe(svc *ServiceInfo, res probe.Result) {
 	if res.Confirmed {
 		svc.Protocol = res.Protocol
 		svc.Confirmed = true

@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Adarga Fleet Hub</title>
+<style>
+:root{--bg:#0b0f17;--panel:#121826;--line:#1f2937;--text:#e5e7eb;--muted:#9ca3af;--cyan:#38bdf8;--green:#10b981;--amber:#f59e0b;--red:#ef4444;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 24px;border-bottom:1px solid var(--line);background:var(--panel)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;letter-spacing:.3px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--muted)}
+.dot.ok{background:var(--green);box-shadow:0 0 8px var(--green)}
+main{max-width:1280px;margin:0 auto;padding:20px 24px;display:grid;gap:20px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px}
+.kpi-label{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.6px}
+.kpi-val{font:700 26px/1.2 var(--mono);margin-top:6px;color:var(--cyan)}
+h2{margin:0 0 12px;font-size:15px;font-weight:600;display:flex;justify-content:space-between;align-items:center}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase}
+code,.mono{font-family:var(--mono)}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600}
+.pill.online{background:rgba(16,185,129,.15);color:var(--green)}
+.pill.offline{background:rgba(156,163,175,.15);color:var(--muted)}
+.pill.warn{background:rgba(245,158,11,.15);color:var(--amber)}
+.pill.danger{background:rgba(239,68,68,.15);color:var(--red)}
+form.inline{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+input,button{background:#0f172a;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 10px;font-size:13px}
+button{cursor:pointer;font-weight:600}
+button.primary{background:#0369a1;border-color:#0284c7}
+button.danger{background:#7f1d1d;border-color:#991b1b}
+button.small{padding:4px 8px;font-size:12px}
+.auth-box{max-width:420px;margin:80px auto;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:24px}
+.hidden{display:none}
+.err{color:var(--red);font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span id="statusDot" class="dot"></span>ADARGA FLEET HUB</div>
+  <div style="display:flex;gap:10px;align-items:center">
+    <span id="meta" class="mono" style="color:var(--muted);font-size:12px">Not connected</span>
+    <button id="logoutBtn" class="small hidden">Lock</button>
+  </div>
+</header>
+
+<section id="authView" class="auth-box">
+  <h2>Authenticate Fleet Hub</h2>
+  <p style="color:var(--muted);margin:0 0 12px">Enter the shared Hub Bearer token configured on <code>adarga hub</code>.</p>
+  <form id="authForm" style="display:grid;gap:10px">
+    <input id="tokenInput" type="password" placeholder="Fleet Hub token" required autocomplete="off">
+    <button type="submit" class="primary">Connect</button>
+  </form>
+  <div id="authErr" class="err"></div>
+</section>
+
+<main id="dashView" class="hidden">
+  <div class="kpis">
+    <div class="card"><div class="kpi-label">Online VPS Nodes</div><div id="kpiNodes" class="kpi-val">0 / 0</div></div>
+    <div class="card"><div class="kpi-label">Fleet Ingress PPS</div><div id="kpiPPS" class="kpi-val">0</div></div>
+    <div class="card"><div class="kpi-label">Fleet Ingress Mbps</div><div id="kpiMbps" class="kpi-val">0.0</div></div>
+    <div class="card"><div class="kpi-label">Shared Fleet Bans</div><div id="kpiBans" class="kpi-val">0</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Connected VPS Fleet</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Node</th><th>Host IP</th><th>Status</th><th>Capture / Egress</th><th>Firewall</th><th>Ingress PPS</th><th>Local Bans</th><th>Actions</th></tr></thead>
+        <tbody id="nodesBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Shared Fleet Banlist</h2>
+    <form id="banForm" class="inline">
+      <input id="banPrefix" placeholder="IP or CIDR (e.g. 198.51.100.5)" required>
+      <input id="banTTL" type="number" min="60" max="86400" value="1800" style="width:110px" title="TTL seconds">
+      <input id="banReason" placeholder="Reason" value="operator fleet ban" style="flex:1;min-width:180px">
+      <button type="submit" class="danger">Ban Across Fleet</button>
+    </form>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Prefix</th><th>Source Node</th><th>Reason</th><th>Expires</th><th>Action</th></tr></thead>
+        <tbody id="bansBody"></tbody>
+      </table>
+    </div>
+  </div>
+</main>
+
+<script>
+const storeKey = "adarga_fleet_token";
+let timer = null;
+const $ = id => document.getElementById(id);
+
+function token() { return sessionStorage.getItem(storeKey) || ""; }
+
+async function api(path, method = "GET", body = null) {
+  const opts = { method, headers: { "Authorization": "Bearer " + token() } };
+  if (body !== null) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  if (res.status === 401) throw new Error("unauthorized");
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || ("HTTP " + res.status));
+  }
+  return res.json();
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+function render(snap) {
+  const nodes = snap.nodes || [];
+  const bans = snap.bans || [];
+  const online = nodes.filter(n => n.online).length;
+  const totalPPS = nodes.reduce((a, n) => a + (n.online ? (n.ingress_pps || 0) : 0), 0);
+  const totalMbps = nodes.reduce((a, n) => a + (n.online ? ((n.ingress_bps || 0) * 8 / 1e6) : 0), 0);
+
+  $("kpiNodes").textContent = online + " / " + nodes.length;
+  $("kpiPPS").textContent = Math.round(totalPPS).toLocaleString();
+  $("kpiMbps").textContent = totalMbps.toFixed(1);
+  $("kpiBans").textContent = bans.length;
+  $("meta").textContent = "Hub " + (snap.hub_version || "dev") + " • " + new Date(snap.server_time).toLocaleTimeString();
+  $("statusDot").className = "dot ok";
+
+  $("nodesBody").innerHTML = nodes.length ? nodes.map(n => {
+    let badge = n.online ? '<span class="pill online">ONLINE</span>' : '<span class="pill offline">OFFLINE</span>';
+    if (n.protection_disabled) badge = '<span class="pill danger">PANIC</span>';
+    else if (n.observe_only && n.online) badge = '<span class="pill warn">OBSERVE</span>';
+    const act = n.protection_disabled ? "resume" : "panic";
+    const btnCls = n.protection_disabled ? "primary small" : "danger small";
+    return `<tr>
+      <td class="mono"><strong>${esc(n.name)}</strong></td>
+      <td class="mono">${esc(n.host_ip || "-")}</td>
+      <td>${badge}</td>
+      <td class="mono">${esc(n.capture_mode)} / ${esc(n.egress_mode)}</td>
+      <td class="mono">${esc(n.firewall_backend)}</td>
+      <td class="mono">${Math.round(n.ingress_pps || 0).toLocaleString()}</td>
+      <td class="mono">${n.active_bans || 0}</td>
+      <td><button class="${btnCls}" onclick="nodeCmd('${esc(n.name)}','${act}')">${act.toUpperCase()}</button></td>
+    </tr>`;
+  }).join("") : '<tr><td colspan="8" style="color:var(--muted)">No VPS nodes synced yet.</td></tr>';
+
+  $("bansBody").innerHTML = bans.length ? bans.map(b => `<tr>
+    <td class="mono">${esc(b.prefix)}</td>
+    <td class="mono">${esc(b.source_node)}</td>
+    <td>${esc(b.reason)}</td>
+    <td class="mono">${new Date(b.expires_at).toLocaleTimeString()}</td>
+    <td><button class="small" onclick="removeBan('${esc(b.prefix)}')">Unban</button></td>
+  </tr>`).join("") : '<tr><td colspan="5" style="color:var(--muted)">No active shared fleet bans.</td></tr>';
+}
+
+async function refresh() {
+  try {
+    const snap = await api("/api/v1/snapshot");
+    $("authView").classList.add("hidden");
+    $("dashView").classList.remove("hidden");
+    $("logoutBtn").classList.remove("hidden");
+    render(snap);
+  } catch (e) {
+    if (e.message === "unauthorized") lock("Invalid or expired Hub token.");
+  }
+}
+
+function lock(msg = "") {
+  sessionStorage.removeItem(storeKey);
+  if (timer) clearInterval(timer);
+  $("statusDot").className = "dot";
+  $("dashView").classList.add("hidden");
+  $("logoutBtn").classList.add("hidden");
+  $("authView").classList.remove("hidden");
+  $("authErr").textContent = msg;
+}
+
+window.nodeCmd = async (name, action) => {
+  await api("/api/v1/nodes/" + encodeURIComponent(name) + "/command", "POST", { action });
+  await refresh();
+};
+
+window.removeBan = async (prefix) => {
+  await api("/api/v1/bans/remove", "POST", { prefix });
+  await refresh();
+};
+
+$("authForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("authErr").textContent = "";
+  sessionStorage.setItem(storeKey, $("tokenInput").value.trim());
+  $("tokenInput").value = "";
+  await refresh();
+  if (token()) timer = setInterval(refresh, 5000);
+});
+
+$("logoutBtn").addEventListener("click", () => lock());
+
+$("banForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  await api("/api/v1/bans", "POST", {
+    prefix: $("banPrefix").value.trim(),
+    ttl_seconds: parseInt($("banTTL").value, 10) || 1800,
+    reason: $("banReason").value.trim()
+  });
+  $("banPrefix").value = "";
+  await refresh();
+});
+
+if (token()) {
+  refresh();
+  timer = setInterval(refresh, 5000);
+}
+</script>
+</body>
+</html>

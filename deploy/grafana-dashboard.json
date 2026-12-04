@@ -1,0 +1,87 @@
+{
+  "title": "Adarga VPS Protection",
+  "uid": "adarga-vps-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "tags": ["adarga", "ddos", "ebpf", "xdp", "security"],
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Active Bans",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "expr": "adarga_active_bans", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Active Incidents",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "targets": [{ "expr": "adarga_active_incidents", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "XDP Signature Filters",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "targets": [{ "expr": "adarga_active_xdp_filters", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "type": "gauge",
+      "title": "Conntrack Utilization",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "fieldConfig": { "defaults": { "min": 0, "max": 1, "unit": "percentunit" } },
+      "targets": [{ "expr": "adarga_conntrack_utilization_ratio", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Packet Rate (Ingress / Egress / Dropped PPS)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "fieldConfig": { "defaults": { "unit": "pps" } },
+      "targets": [
+        { "expr": "adarga_ingress_pps", "legendFormat": "Ingress PPS", "refId": "A" },
+        { "expr": "adarga_egress_pps", "legendFormat": "Egress PPS", "refId": "B" },
+        { "expr": "adarga_dropped_pps", "legendFormat": "Dropped PPS", "refId": "C" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Throughput (Ingress / Egress BPS)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "fieldConfig": { "defaults": { "unit": "bps" } },
+      "targets": [
+        { "expr": "adarga_ingress_bps", "legendFormat": "Ingress BPS", "refId": "A" },
+        { "expr": "adarga_egress_bps", "legendFormat": "Egress BPS", "refId": "B" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Observe-Only Mode",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 12 },
+      "targets": [{ "expr": "adarga_observe_only", "refId": "A" }]
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Protection Disabled (Panic)",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 12 },
+      "targets": [{ "expr": "adarga_protection_disabled", "refId": "A" }]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Capture Ring Samples (Emitted vs Dropped)",
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 12 },
+      "targets": [
+        { "expr": "rate(adarga_capture_samples_emitted_total[1m])", "legendFormat": "Emitted/s", "refId": "A" },
+        { "expr": "rate(adarga_capture_samples_dropped_total[1m])", "legendFormat": "Dropped/s", "refId": "B" }
+      ]
+    }
+  ]
+}
