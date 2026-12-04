@@ -1,0 +1,11 @@
+{
+  "store_path": "/var/lib/adarga/adarga.db",
+  "socket_path": "/run/adarga/adarga.sock",
+  "metrics_addr": "127.0.0.1:9477",
+  "forensics_dir": "/var/lib/adarga/pcaps",
+  "discord": {
+    "critical_url": "",
+    "warning_url": "",
+    "info_url": ""
+  }
+}

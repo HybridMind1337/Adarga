@@ -5,7 +5,10 @@
 **Autonomous, Zero-Config DDoS & Abuse Protection Agent for Linux VPS Hosts**
 
 [![CI](https://github.com/HybridMind1337/Adarga/actions/workflows/ci.yml/badge.svg)](https://github.com/HybridMind1337/Adarga/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/HybridMind1337/Adarga?sort=semver&color=blue)](https://github.com/HybridMind1337/Adarga/releases)
 [![CodeQL](https://github.com/HybridMind1337/Adarga/actions/workflows/codeql.yml/badge.svg)](https://github.com/HybridMind1337/Adarga/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/HybridMind1337/Adarga/badge)](https://scorecard.dev/viewer/?uri=github.com/HybridMind1337/Adarga)
+[![GHCR](https://img.shields.io/badge/GHCR-adarga--build-2496ED?style=flat&logo=docker&logoColor=white)](https://github.com/HybridMind1337/Adarga/pkgs/container/adarga-build)
 [![Go Version](https://img.shields.io/badge/Go-1.26.11-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev/)
 [![CGO](https://img.shields.io/badge/CGO__ENABLED-0-2ea44f?style=flat)](https://go.dev/)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20amd64%20%7C%20arm64-333333?style=flat&logo=linux&logoColor=white)](#)
@@ -66,6 +69,29 @@ Detailed documentation:
 - Operator Runbook (EN): [docs/runbook.md](docs/runbook.md)
 - Quickstart Guide (BG): [docs/quickstart-bg.md](docs/quickstart-bg.md)
 - External Heartbeat / Dead Man's Switch: [docs/heartbeat.md](docs/heartbeat.md)
+
+---
+
+## Installation & Releases
+
+Pre-built static binaries (`linux/amd64`, `linux/arm64`), Debian/Ubuntu (`.deb`), RHEL/Rocky/Fedora (`.rpm`), Alpine (`.apk`) packages, SPDX SBOMs, SHA-256 checksums, and SLSA Build Provenance attestations are published automatically to [GitHub Releases](https://github.com/HybridMind1337/Adarga/releases).
+
+```bash
+# Debian / Ubuntu (.deb)
+curl -fsSLO https://github.com/HybridMind1337/Adarga/releases/latest/download/adarga_1.0.0_linux_amd64.deb
+sudo dpkg -i adarga_1.0.0_linux_amd64.deb
+sudo adarga install
+sudo systemctl enable --now adarga.service
+
+# Verify SLSA Build Provenance via GitHub CLI
+gh attestation verify adarga_1.0.0_linux_amd64.deb --repo HybridMind1337/Adarga
+```
+
+The reproducible build and CI toolchain container (`Go 1.26.11`, `clang`, `libbpf`, `golangci-lint`, `nftables`, `iptables`, `ipset`) is published automatically to GitHub Container Registry:
+
+```bash
+docker pull ghcr.io/hybridmind1337/adarga-build:latest
+```
 
 ---
 

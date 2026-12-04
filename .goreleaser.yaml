@@ -22,7 +22,7 @@ builds:
       - -trimpath
     ldflags:
       - -s -w
-      - -X github.com/hybridmind1337/adarga/internal/cli.Version={{.Version}}
+      - -X github.com/hybridmind1337/adarga/internal/cli.Version=v{{.Version}}
       - -X github.com/hybridmind1337/adarga/internal/cli.Commit={{.ShortCommit}}
       - -X github.com/hybridmind1337/adarga/internal/cli.BuildDate={{.Date}}
       - -X github.com/hybridmind1337/adarga/internal/updater.ReleasePublicKey={{.Env.MINISIGN_PUB}}
@@ -38,31 +38,93 @@ archives:
       - deploy/install.sh
       - deploy/adarga.service
       - deploy/adarga.logrotate
+      - deploy/config.example.json
       - docs/runbook.md
       - docs/quickstart-bg.md
       - docs/heartbeat.md
+
+  - id: raw-binaries
+    formats:
+      - binary
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+
+nfpms:
+  - id: packages
+    package_name: adarga
+    vendor: HybridMind1337
+    homepage: https://github.com/HybridMind1337/Adarga
+    maintainer: HybridMind1337 <security@hybridmind1337.dev>
+    description: Autonomous, zero-config DDoS and abuse protection agent for Linux VPS hosts
+    license: Apache-2.0
+    formats:
+      - deb
+      - rpm
+      - apk
+    bindir: /usr/local/bin
+    contents:
+      - src: deploy/adarga.service
+        dst: /lib/systemd/system/adarga.service
+        file_info:
+          mode: 0644
+      - src: deploy/adarga.logrotate
+        dst: /etc/logrotate.d/adarga
+        type: config|noreplace
+        file_info:
+          mode: 0644
+      - src: deploy/config.example.json
+        dst: /etc/adarga/config.json
+        type: config|noreplace
+        file_info:
+          mode: 0600
+    scripts:
+      postinstall: deploy/nfpm/postinstall.sh
+      preremove: deploy/nfpm/preremove.sh
+
+sboms:
+  - id: archive-sbom
+    artifacts: archive
+    documents:
+      - "{{ .ArtifactName }}.spdx.json"
 
 checksum:
   name_template: "checksums.txt"
   algorithm: sha256
 
-signs:
-  - cmd: minisign
-    args:
-      - -S
-      - -s
-      - "{{ .Env.MINISIGN_KEY }}"
-      - -m
-      - "${artifact}"
-      - -x
-      - "${signature}"
-    signature: "${artifact}.minisig"
-    artifacts: checksum
+release:
+  github:
+    owner: HybridMind1337
+    name: Adarga
+  draft: false
+  prerelease: auto
+  mode: append
+  header: |
+    ## Adarga v{{ .Version }}
+
+    Static zero-CGO Linux binaries (`amd64`, `arm64`), Debian/Ubuntu (`.deb`), RHEL/Rocky/Fedora (`.rpm`), and Alpine (`.apk`) packages, SPDX SBOMs, SHA-256 checksums, and SLSA Build Provenance attestations.
+
+    ### Verify SLSA Provenance
+    ```bash
+    gh attestation verify adarga_{{ .Version }}_linux_amd64.tar.gz --repo HybridMind1337/Adarga
+    ```
 
 changelog:
   sort: asc
+  use: github
   filters:
     exclude:
       - "^docs:"
       - "^test:"
-      - "^chore:"
+      - "^chore\\(deps\\):"
+      - "Merge pull request"
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+      order: 0
+    - title: Bug Fixes
+      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+      order: 1
+    - title: Security
+      regexp: '^.*?sec(\([[:word:]]+\))??!?:.+$'
+      order: 2
+    - title: Other Changes
+      order: 999
