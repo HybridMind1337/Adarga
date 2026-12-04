@@ -39,13 +39,13 @@ jobs:
             bash -c "make bpf-check"
 
       - name: Run golangci-lint (production + unit tests)
-        uses: golangci/golangci-lint-action@v7
+        uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           args: run ./...
 
       - name: Run golangci-lint (integration tests)
-        uses: golangci/golangci-lint-action@v7
+        uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           args: run --build-tags=integration ./test/...
