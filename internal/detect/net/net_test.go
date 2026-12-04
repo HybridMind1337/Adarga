@@ -34,7 +34,7 @@ func TestVolumetricOverCapacityAndEgressDetectors(t *testing.T) {
 		Traffic: metrics.Snapshot{
 			IngressPPS: 20000,
 			IngressBPS: 950_000_000, // 95% of 1000 Mbps -> OverCapacity
-			EgressPPS:  4000,        // Outbound flood -> EgressAbuse
+			EgressPPS:  20000,       // Outbound flood -> EgressAbuse
 		},
 	})
 	if err != nil {
@@ -100,11 +100,11 @@ func TestSYNUDPICMPAndGameDetectors(t *testing.T) {
 				},
 				{
 					Key: metrics.PortKey{DstPort: 27015, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress},
-					PPS: 1200,
+					PPS: 25000,
 				},
 				{
 					Key: metrics.PortKey{DstPort: 9987, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress},
-					PPS: 2500,
+					PPS: 12000,
 				},
 			},
 			TopTalkers: talkers,
@@ -187,6 +187,85 @@ func TestGameQueryDetectsFiveMRakNetAndWireGuardFloods(t *testing.T) {
 	}
 	if len(findings) != 3 {
 		t.Fatalf("expected 3 findings (FiveM, RakNet, WireGuard), got %d: %+v", len(findings), findings)
+	}
+}
+
+func TestCS16Full32PlayerServerNeverTriggersFalsePositiveOrKicksPlayers(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+
+	// Simulate two full 32-slot CS 1.6 (GoldSrc/ReHLDS) servers on UDP:27015 and UDP:27016:
+	// 64 legitimate players each sending 100 PPS ingress + 100 PPS egress (6,400 PPS total each way),
+	// including normal GoldSrc gameplay packets starting with little-endian sequence 01 00 00 00.
+	talkers := make([]capture.TalkerStats, 0, 128)
+	samples := make([]capture.PacketSample, 0, 64)
+	goldSrcGameplay := []byte{0x01, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0xaa, 0xbb, 0xcc, 0xdd}
+
+	for i := range 64 {
+		port := uint16(27015)
+		if i >= 32 {
+			port = 27016
+		}
+		playerIP := netip.AddrFrom4([4]byte{198, 51, 100, byte(10 + i)})
+		talkers = append(talkers,
+			capture.TalkerStats{SrcIP: playerIP, DstPort: port, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress, Packets: 100},
+			capture.TalkerStats{SrcIP: playerIP, DstPort: port, Transport: protocol.TransportUDP, Direction: protocol.DirectionEgress, Packets: 100},
+		)
+		s := capture.PacketSample{
+			SrcIP:     playerIP,
+			DstPort:   port,
+			SrcPort:   27005,
+			Transport: protocol.TransportUDP,
+			Direction: protocol.DirectionIngress,
+			Length:    uint16(len(goldSrcGameplay)) + 28,
+		}
+		s.PayloadLen = uint8(copy(s.Payload[:], goldSrcGameplay))
+		samples = append(samples, s)
+	}
+
+	snap := detect.Snapshot{
+		At: now,
+		Inventory: discovery.Inventory{
+			Services: []discovery.ServiceInfo{
+				{Port: 27015, Transport: protocol.TransportUDP, Protocol: protocol.ProtocolGoldSrc},
+				{Port: 27016, Transport: protocol.TransportUDP, Protocol: protocol.ProtocolGoldSrc},
+			},
+			Network: discovery.NetworkInfo{
+				PrimaryInterface: "eth0",
+				Interfaces:       []discovery.InterfaceInfo{{Name: "eth0", SpeedMbps: 1000, IsPublic: true}},
+			},
+		},
+		Traffic: metrics.Snapshot{
+			IngressPPS: 6400,
+			IngressBPS: 25_000_000,
+			EgressPPS:  6400,
+			EgressBPS:  40_000_000,
+			Ports: []metrics.PortRate{
+				{Key: metrics.PortKey{DstPort: 27015, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress}, PPS: 3200},
+				{Key: metrics.PortKey{DstPort: 27016, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress}, PPS: 3200},
+			},
+			TopTalkers: talkers,
+		},
+		Samples: samples,
+	}
+
+	for _, det := range []detect.Detector{
+		detnet.NewVolumetricDetector(),
+		detnet.NewUDPFloodDetector(),
+		detnet.NewICMPFloodDetector(),
+		detnet.NewSYNFloodDetector(),
+		detnet.NewGameQueryDetector(),
+		detnet.NewPortScanDetector(),
+	} {
+		findings, err := det.Evaluate(ctx, snap)
+		if err != nil {
+			t.Fatalf("%s Evaluate error: %v", det.Name(), err)
+		}
+		if len(findings) != 0 {
+			t.Fatalf("FULL CS 1.6 SERVER FALSE POSITIVE from %s: %+v", det.Name(), findings)
+		}
 	}
 }
 

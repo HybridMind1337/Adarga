@@ -74,7 +74,7 @@ func (d *VolumetricDetector) checkIngressVolumetric(snap detect.Snapshot) (detec
 	if !chk.triggered {
 		return detect.Finding{}, false
 	}
-	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportAny, 0)
+	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportAny, 0, uint64(defaults.MinSingleIPFloodPPS))
 	return detect.Finding{
 		Detector:  d.Name(),
 		Category:  detect.CategoryVolumetric,
@@ -101,7 +101,7 @@ func (d *VolumetricDetector) checkEgressAbuse(snap detect.Snapshot) (detect.Find
 	if !chk.triggered {
 		return detect.Finding{}, false
 	}
-	targets, _ := topSourcesFor(snap, protocol.DirectionEgress, protocol.TransportAny, 0)
+	targets, _ := topSourcesFor(snap, protocol.DirectionEgress, protocol.TransportAny, 0, uint64(defaults.MinSingleIPFloodPPS))
 	return detect.Finding{
 		Detector:  d.Name(),
 		Category:  detect.CategoryEgressAbuse,

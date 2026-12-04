@@ -58,12 +58,9 @@ func IsRakNetUnconnectedPing(payload []byte) bool {
 }
 
 // IsWireGuardHandshakeInitiation reports whether a UDP payload matches a WireGuard
-// Type 1 Handshake Initiation (4-byte header 01 00 00 00 and 148-byte UDP payload).
+// Type 1 Handshake Initiation (4-byte header 01 00 00 00 and exact 148-byte UDP payload).
 func IsWireGuardHandshakeInitiation(payload []byte, udpPayloadLen uint16) bool {
-	if len(payload) < wireGuardHeaderLen {
-		return false
-	}
-	if udpPayloadLen != 0 && udpPayloadLen != wireGuardHandshakeBytes {
+	if len(payload) < wireGuardHeaderLen || udpPayloadLen != wireGuardHandshakeBytes {
 		return false
 	}
 	return payload[0] == wireGuardTypeHandshakeInit &&

@@ -250,6 +250,9 @@ func (g *Guard) validateActionFields(rule Rule) error {
 		if !rule.Prefix.IsValid() && rule.DstPort == 0 {
 			return fmt.Errorf("%w: rate-limit requires prefix or dst_port", ErrInvalidRule)
 		}
+		if !rule.Prefix.IsValid() && rule.Transport == protocol.TransportUDP {
+			return fmt.Errorf("%w: port-wide UDP rate-limit forbidden (protects multiplexed game players on UDP:%d)", ErrBroadRuleForbidden, rule.DstPort)
+		}
 	case ActionSynProxy:
 		if rule.DstPort == 0 || rule.Transport != protocol.TransportTCP {
 			return fmt.Errorf("%w: synproxy requires TCP dst_port > 0", ErrInvalidRule)

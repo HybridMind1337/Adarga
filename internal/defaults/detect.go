@@ -19,31 +19,41 @@ const (
 	// traffic at 1%, ensuring legitimate players/users are not dropped by XDP signatures.
 	SignatureMaxBaselineFPR = 0.01
 
-	// MinVolumetricFloorPPS prevents low-traffic hosts from firing false volumetric
-	// alerts on minor background noise before substantial traffic volume occurs.
-	MinVolumetricFloorPPS = 500.0
+	// MinVolumetricFloorPPS prevents normal busy game/web hosts (e.g. full 32-slot
+	// CS 1.6 servers generating 3k-10k PPS) from firing false volumetric alerts.
+	MinVolumetricFloorPPS = 15000.0
 
 	// MinSYNFloodFloorPPS is the minimum per-port TCP SYN/sec required alongside
 	// baseline deviation and high SYN/ACK imbalance to declare a SYN flood.
-	MinSYNFloodFloorPPS = 150.0
+	MinSYNFloodFloorPPS = 300.0
 
 	// SYNFloodMinSYNAckRatio flags TCP SYN floods when SYNs exceed ACKs by >= 3x.
 	SYNFloodMinSYNAckRatio = 3.0
 
 	// MinUDPFloodFloorPPS is the minimum per-port UDP packets/sec required alongside
-	// baseline deviation to declare a UDP flood.
-	MinUDPFloodFloorPPS = 300.0
+	// baseline deviation to declare a UDP flood on non-game ports.
+	MinUDPFloodFloorPPS = 8000.0
+
+	// MinUDPGamePortFloodFloorPPS is the high floor required before flagging generic
+	// UDP floods on discovered game server ports (GoldSrc/Source/FiveM/RakNet),
+	// ensuring full 32-slot 100Hz gameplay (3k-5k PPS) never triggers false positives.
+	MinUDPGamePortFloodFloorPPS = 20000.0
+
+	// MinSingleIPFloodPPS is the minimum per-source PPS required before listing an
+	// individual IP as a volumetric/UDP/egress offender. Legitimate 100Hz CS 1.6
+	// players send ~100-125 PPS max, so they can never be falsely banned.
+	MinSingleIPFloodPPS = 300.0
 
 	// MinICMPFloodFloorPPS is the minimum ICMP packets/sec required to declare an ICMP flood.
-	MinICMPFloodFloorPPS = 100.0
+	MinICMPFloodFloorPPS = 250.0
 
 	// MinEgressAbuseFloorPPS is the minimum outbound packets/sec required alongside
 	// baseline deviation to flag a potentially compromised VPS launching outbound floods.
-	MinEgressAbuseFloorPPS = 500.0
+	MinEgressAbuseFloorPPS = 15000.0
 
 	// MinGameQueryFloorPPS is the minimum connectionless game query rate (A2S/SLP)
 	// required to trigger a game-query flood finding.
-	MinGameQueryFloorPPS = 100.0
+	MinGameQueryFloorPPS = 300.0
 
 	// PortScanDistinctPortsThreshold is the number of distinct destination ports a
 	// single remote source must probe within PortScanWindow to be flagged as scanning.

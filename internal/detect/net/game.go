@@ -106,7 +106,7 @@ func (d *GameQueryDetector) evalExtendedUDPPort(snap detect.Snapshot, pr metrics
 		return detect.Finding{}, false
 	}
 
-	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportUDP, pr.Key.DstPort)
+	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportUDP, pr.Key.DstPort, uint64(defaults.MinSingleIPFloodPPS))
 	return detect.Finding{
 		Detector:  d.Name(),
 		Category:  detect.CategoryGameQuery,
@@ -163,7 +163,7 @@ func (d *GameQueryDetector) evalValveService(
 		return detect.Finding{}, false
 	}
 
-	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportUDP, port)
+	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportUDP, port, uint64(defaults.MinSingleIPFloodPPS))
 	return detect.Finding{
 		Detector:  d.Name(),
 		Category:  detect.CategoryGameQuery,
@@ -203,7 +203,7 @@ func (d *GameQueryDetector) evalMinecraftService(
 		return detect.Finding{}, false
 	}
 
-	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportTCP, port)
+	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportTCP, port, 0)
 	return detect.Finding{
 		Detector:  d.Name(),
 		Category:  detect.CategoryGameQuery,

@@ -13,6 +13,7 @@ import (
 	"github.com/hybridmind1337/adarga/internal/firewall"
 	"github.com/hybridmind1337/adarga/internal/incident"
 	"github.com/hybridmind1337/adarga/internal/kit/netx"
+	"github.com/hybridmind1337/adarga/internal/protocol"
 	"github.com/hybridmind1337/adarga/internal/store"
 )
 
@@ -242,7 +243,12 @@ func (e *Engine) mitigatePrefix(
 
 func (e *Engine) applyShieldMode(ctx context.Context, inc *incident.Incident, f detect.Finding, now time.Time) ([]Decision, error) {
 	var expires time.Time
-	if f.DstPort > 0 {
+	// Never install a blind port-wide rate-limit on UDP ports: busy game servers
+	// (e.g. 32-slot CS 1.6 / GoldSrc / Source / FiveM) multiplex thousands of
+	// legitimate player PPS on one UDP port, so a port-wide cap causes SZ_GetSpace
+	// overflows and disconnects active players. UDP mitigation uses per-attacker IP
+	// drops or narrow XDP payload signatures instead.
+	if f.DstPort > 0 && f.Transport == protocol.TransportTCP {
 		rule := firewall.Rule{
 			ID:        e.nextID("shield"),
 			Action:    firewall.ActionRateLimit,

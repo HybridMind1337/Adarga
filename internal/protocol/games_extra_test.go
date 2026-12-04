@@ -29,4 +29,7 @@ func TestExtendedUDPProtocolClassification(t *testing.T) {
 	if got := protocol.ClassifyUDPQuery(wg, 200); got != "" {
 		t.Fatalf("WireGuard with wrong UDP payload len 200 should not match, got %q", got)
 	}
+	if got := protocol.ClassifyUDPQuery(wg, 0); got != "" {
+		t.Fatalf("GoldSrc seq 01 00 00 00 with unknown UDP payload len 0 must not match WireGuard, got %q", got)
+	}
 }

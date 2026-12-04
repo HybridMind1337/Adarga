@@ -15,6 +15,7 @@ import (
 	"github.com/hybridmind1337/adarga/internal/fleet"
 	"github.com/hybridmind1337/adarga/internal/metrics"
 	"github.com/hybridmind1337/adarga/internal/notify"
+	"github.com/hybridmind1337/adarga/internal/protocol"
 )
 
 const (
@@ -205,11 +206,10 @@ func (a *App) evaluateTick(ctx context.Context) {
 		}
 	}
 
-	underAttack := len(allFindings) > 0
-	a.learner.Observe("host", metrics.MetricPPS, traffic.IngressPPS, now, underAttack)
-	a.learner.Observe("host:egress", metrics.MetricPPS, traffic.EgressPPS, now, underAttack)
+	confirmedAttack := hasConfidentFinding(allFindings)
+	a.observeTrafficBaselines(traffic, now, confirmedAttack)
 
-	if underAttack {
+	if len(allFindings) > 0 {
 		a.recordFleetIncidents(allFindings, now)
 		if _, err := a.coord.Handle(ctx, allFindings); err != nil {
 			a.log.WarnContext(ctx, "response coordinator error", "error", err)
@@ -218,6 +218,36 @@ func (a *App) evaluateTick(ctx context.Context) {
 	a.handleCloudflareEscalation(ctx, allFindings, now)
 
 	a.publishMetrics(ctx, traffic)
+}
+
+func hasConfidentFinding(findings []detect.Finding) bool {
+	for i := range findings {
+		if findings[i].Evidence.Confidence >= defaults.BaselineConfidenceReady {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) observeTrafficBaselines(traffic metrics.Snapshot, now time.Time, underAttack bool) {
+	a.learner.Observe("host", metrics.MetricPPS, traffic.IngressPPS, now, underAttack)
+	a.learner.Observe("host:egress", metrics.MetricPPS, traffic.EgressPPS, now, underAttack)
+	a.learner.Observe("host", metrics.MetricICMPPPS, traffic.ICMPPPS, now, underAttack)
+	for i := range traffic.Ports {
+		pr := &traffic.Ports[i]
+		if pr.Key.Direction != protocol.DirectionIngress || pr.Key.DstPort == 0 {
+			continue
+		}
+		svcID := fmt.Sprintf("%s:%d", pr.Key.Transport.String(), pr.Key.DstPort)
+		switch pr.Key.Transport {
+		case protocol.TransportUDP:
+			a.learner.Observe(svcID, metrics.MetricUDPPPS, pr.PPS, now, underAttack)
+		case protocol.TransportTCP:
+			a.learner.Observe(svcID, metrics.MetricSYNPPS, pr.SYNPPS, now, underAttack)
+		case protocol.TransportAny, protocol.TransportICMP:
+			continue
+		}
+	}
 }
 
 func (a *App) recordFleetIncidents(findings []detect.Finding, now time.Time) {

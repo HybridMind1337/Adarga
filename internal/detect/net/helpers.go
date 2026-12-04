@@ -30,7 +30,10 @@ type thresholdCheck struct {
 }
 
 // evalBaselineThreshold compares observed against the seasonal baseline (when available)
-// with a safe absolute floor to prevent alerts on tiny background traffic.
+// with a safe absolute floor to prevent alerts on normal host/game traffic.
+// During cold-start learning (snap.Baseline != nil but no mature baseline yet),
+// Confidence is set to 0.0 so respond.Engine stays strictly in LevelObserve until
+// normal traffic (e.g. full CS 1.6 servers) has been learned.
 func evalBaselineThreshold(
 	snap detect.Snapshot,
 	serviceID string,
@@ -45,6 +48,8 @@ func evalBaselineThreshold(
 			res.mad = b.MAD
 			res.confidence = b.Confidence
 			res.threshold = math.Max(b.UpperThreshold(defaults.BaselineAnomalyMADMultiplier), floor)
+		} else {
+			res.confidence = 0.0
 		}
 	}
 
@@ -61,12 +66,14 @@ func evalBaselineThreshold(
 
 // topSourcesFor returns up to defaults.MaxFindingSources offending source IPs
 // matching (direction, transport, dstPort) along with whether the traffic pattern
-// indicates spoofed/dispersed sources.
+// indicates spoofed/dispersed sources. When minPerIPPackets > 0, sources below
+// that single-IP threshold (e.g. legitimate 100Hz CS 1.6 players) are never flagged.
 func topSourcesFor(
 	snap detect.Snapshot,
 	dir protocol.Direction,
 	tr protocol.Transport,
 	dstPort uint16,
+	minPerIPPackets uint64,
 ) (sources []netip.Addr, spoofed bool) {
 	seen := make(map[netip.Addr]struct{}, defaults.MaxFindingSources)
 	var totalPkts uint64
@@ -89,7 +96,7 @@ func topSourcesFor(
 		if _, dup := seen[t.SrcIP]; !dup {
 			seen[t.SrcIP] = struct{}{}
 			uniqueCount++
-			if len(sources) < defaults.MaxFindingSources {
+			if len(sources) < defaults.MaxFindingSources && (minPerIPPackets == 0 || t.Packets >= minPerIPPackets) {
 				sources = append(sources, t.SrcIP)
 			}
 		}
@@ -102,6 +109,30 @@ func topSourcesFor(
 		}
 	}
 	return sources, spoofed
+}
+
+// isGameUDPPort reports whether dstPort belongs to a discovered game UDP server
+// (GoldSrc, Source, FiveM, RakNet) or standard Valve HLDS/SRCDS port ranges.
+func isGameUDPPort(inv discovery.Inventory, dstPort uint16) bool {
+	const (
+		valvePortMin = 27000
+		valvePortMax = 27200
+		fiveMPortMin = 30100
+		fiveMPortMax = 30200
+		rakNetMin    = 19132
+		rakNetMax    = 19133
+	)
+	for i := range inv.Services {
+		svc := &inv.Services[i]
+		if svc.Transport == protocol.TransportUDP && svc.Port == dstPort {
+			if svc.Protocol == protocol.ProtocolGoldSrc || svc.Protocol == protocol.ProtocolSource {
+				return true
+			}
+		}
+	}
+	return (dstPort >= valvePortMin && dstPort <= valvePortMax) ||
+		(dstPort >= fiveMPortMin && dstPort <= fiveMPortMax) ||
+		(dstPort >= rakNetMin && dstPort <= rakNetMax)
 }
 
 // isLocalSelfIP excludes loopback and Adarga's own host interface IPs so active

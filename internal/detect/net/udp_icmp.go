@@ -41,14 +41,19 @@ func (d *UDPFloodDetector) Evaluate(_ context.Context, snap detect.Snapshot) ([]
 			continue
 		}
 		svcID := fmt.Sprintf("udp:%d", pr.Key.DstPort)
-		chk := evalBaselineThreshold(snap, svcID, metrics.MetricUDPPPS, pr.PPS, defaults.MinUDPFloodFloorPPS)
+		gamePort := isGameUDPPort(snap.Inventory, pr.Key.DstPort)
+		amplified := hasAmplificationReflectors(snap, pr.Key.DstPort)
+		floor := defaults.MinUDPFloodFloorPPS
+		if gamePort && !amplified {
+			floor = defaults.MinUDPGamePortFloodFloorPPS
+		}
+		chk := evalBaselineThreshold(snap, svcID, metrics.MetricUDPPPS, pr.PPS, floor)
 		if !chk.triggered {
 			continue
 		}
 
-		sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportUDP, pr.Key.DstPort)
-		amplified := hasAmplificationReflectors(snap, pr.Key.DstPort)
-		if amplified {
+		sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportUDP, pr.Key.DstPort, uint64(defaults.MinSingleIPFloodPPS))
+		if amplified || (gamePort && len(sources) == 0) {
 			spoofed = true
 		}
 
@@ -115,7 +120,7 @@ func (d *ICMPFloodDetector) Evaluate(_ context.Context, snap detect.Snapshot) ([
 		return nil, nil
 	}
 
-	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportICMP, 0)
+	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportICMP, 0, uint64(defaults.MinSingleIPFloodPPS))
 	return []detect.Finding{{
 		Detector:  d.Name(),
 		Category:  detect.CategoryICMPFlood,
