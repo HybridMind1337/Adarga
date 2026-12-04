@@ -1,0 +1,34 @@
+# Local internal planning prompt (not part of public repository)
+master_prompt.md
+
+# Build outputs
+/bin/
+/dist/
+*.exe
+*.out
+*.test
+
+# Coverage and profiling
+coverage.txt
+coverage.html
+*.prof
+
+# Local runtime state, databases, and forensic captures
+*.db
+*.db.lock
+*.pcap
+*.pcapng
+state.json
+
+# Environment and secret files
+.env
+.env.*
+
+# Editor and OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

@@ -1,0 +1,82 @@
+name: Bug Report
+description: Report a defect, false positive, kernel compatibility issue, or crash in Adarga
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please provide enough environment detail so we can reproduce the issue accurately in a Linux network namespace.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description
+      description: Clear and concise summary of what happened vs. what you expected.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Adarga Version
+      description: Output of `adarga version`
+      placeholder: "adarga v1.0.0 (commit abc1234)"
+    validations:
+      required: true
+
+  - type: input
+    id: kernel
+    attributes:
+      label: Linux Distro & Kernel
+      description: Output of `uname -r` and `/etc/os-release`
+      placeholder: "Debian 12 / 6.1.0-28-amd64"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: virtualization
+    attributes:
+      label: Host Virtualization
+      options:
+        - Bare Metal
+        - KVM / QEMU
+        - Xen
+        - Hyper-V / WSL2
+        - LXC / OpenVZ
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: firewall_backend
+    attributes:
+      label: Firewall Backend
+      options:
+        - nftables
+        - iptables+ipset
+        - observe-only (none)
+        - Unknown
+    validations:
+      required: true
+
+  - type: dropdown
+    id: capture_mode
+    attributes:
+      label: Capture Mode
+      options:
+        - xdp_native
+        - xdp_generic
+        - af_packet_tpacket_v3
+        - Unknown
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce & Logs
+      description: Include redacted logs or `adarga discover` output (never include Discord webhook URLs or API keys).
+      render: bash
+    validations:
+      required: true

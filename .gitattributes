@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.o binary
+*.pcap binary
+*.pcapng binary
+*.db binary

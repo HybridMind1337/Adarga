@@ -1,0 +1,35 @@
+name: Feature Request
+description: Propose a new detector, protocol probe, firewall capability, or operational enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Describe the attack vector, protocol, or operational pain point this addresses.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Outline how Adarga should handle this while maintaining zero-config UX, bounded memory, and fail-open safety invariants.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: subsystem
+    attributes:
+      label: Target Subsystem
+      options:
+        - Discovery & Protocol Probes
+        - Capture (XDP / TC / AF_PACKET)
+        - Baseline Learning & Reputation
+        - Detectors & Signatures
+        - Firewall & Response
+        - Notifications & Forensics
+        - CLI & Deployment
+    validations:
+      required: true

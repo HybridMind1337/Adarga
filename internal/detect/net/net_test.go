@@ -1,0 +1,191 @@
+package net_test
+
+import (
+	"context"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/hybridmind1337/adarga/internal/capture"
+	"github.com/hybridmind1337/adarga/internal/defaults"
+	"github.com/hybridmind1337/adarga/internal/detect"
+	detnet "github.com/hybridmind1337/adarga/internal/detect/net"
+	"github.com/hybridmind1337/adarga/internal/discovery"
+	"github.com/hybridmind1337/adarga/internal/learn"
+	"github.com/hybridmind1337/adarga/internal/metrics"
+	"github.com/hybridmind1337/adarga/internal/protocol"
+)
+
+func TestVolumetricOverCapacityAndEgressDetectors(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+
+	det := detnet.NewVolumetricDetector()
+	findings, err := det.Evaluate(ctx, detect.Snapshot{
+		At: now,
+		Inventory: discovery.Inventory{
+			Network: discovery.NetworkInfo{
+				PrimaryInterface: "eth0",
+				Interfaces:       []discovery.InterfaceInfo{{Name: "eth0", SpeedMbps: 1000, IsPublic: true}},
+			},
+		},
+		Traffic: metrics.Snapshot{
+			IngressPPS: 20000,
+			IngressBPS: 950_000_000, // 95% of 1000 Mbps -> OverCapacity
+			EgressPPS:  4000,        // Outbound flood -> EgressAbuse
+		},
+	})
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if len(findings) != 3 {
+		t.Fatalf("expected 3 findings (over_capacity, volumetric, egress_abuse), got %d: %+v", len(findings), findings)
+	}
+}
+
+func TestSYNUDPICMPAndGameDetectors(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+
+	// Build 15 dispersed spoofed SYN talkers (1 packet each -> Spoofed=true).
+	talkers := make([]capture.TalkerStats, 0, 15)
+	for i := range 15 {
+		talkers = append(talkers, capture.TalkerStats{
+			SrcIP:     netip.AddrFrom4([4]byte{198, 51, 100, byte(10 + i)}),
+			DstPort:   443,
+			Transport: protocol.TransportTCP,
+			Direction: protocol.DirectionIngress,
+			Packets:   1,
+		})
+	}
+
+	// Build 10 A2S_INFO query samples + 10 DNS amplification UDP samples.
+	samples := make([]capture.PacketSample, 0, 20)
+	a2s := protocol.BuildA2SInfoRequest(nil)
+	for range 10 {
+		s := capture.PacketSample{
+			DstPort:   27015,
+			SrcPort:   50000,
+			Transport: protocol.TransportUDP,
+			Direction: protocol.DirectionIngress,
+		}
+		s.PayloadLen = uint8(copy(s.Payload[:], a2s))
+		samples = append(samples, s, capture.PacketSample{
+			DstPort:   9987,
+			SrcPort:   53, // DNS reflector
+			Transport: protocol.TransportUDP,
+			Direction: protocol.DirectionIngress,
+		})
+	}
+
+	snap := detect.Snapshot{
+		At: now,
+		Inventory: discovery.Inventory{
+			Services: []discovery.ServiceInfo{
+				{Port: 27015, Transport: protocol.TransportUDP, Protocol: protocol.ProtocolGoldSrc},
+			},
+		},
+		Traffic: metrics.Snapshot{
+			ICMPPPS: 500,
+			Ports: []metrics.PortRate{
+				{
+					Key:    metrics.PortKey{DstPort: 443, Transport: protocol.TransportTCP, Direction: protocol.DirectionIngress},
+					PPS:    1000,
+					SYNPPS: 900,
+					ACKPPS: 10,
+				},
+				{
+					Key: metrics.PortKey{DstPort: 27015, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress},
+					PPS: 1200,
+				},
+				{
+					Key: metrics.PortKey{DstPort: 9987, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress},
+					PPS: 2500,
+				},
+			},
+			TopTalkers: talkers,
+		},
+		Samples: samples,
+	}
+
+	synF, err := detnet.NewSYNFloodDetector().Evaluate(ctx, snap)
+	if err != nil || len(synF) != 1 || !synF[0].Spoofed {
+		t.Fatalf("SYNFloodDetector got (%+v, %v), want 1 spoofed finding", synF, err)
+	}
+
+	udpF, err := detnet.NewUDPFloodDetector().Evaluate(ctx, snap)
+	if err != nil || len(udpF) != 2 {
+		t.Fatalf("UDPFloodDetector got (%d, %v), want 2 findings", len(udpF), err)
+	}
+
+	icmpF, err := detnet.NewICMPFloodDetector().Evaluate(ctx, snap)
+	if err != nil || len(icmpF) != 1 || icmpF[0].Category != detect.CategoryICMPFlood {
+		t.Fatalf("ICMPFloodDetector got (%+v, %v), want 1 ICMP finding", icmpF, err)
+	}
+
+	gameF, err := detnet.NewGameQueryDetector().Evaluate(ctx, snap)
+	if err != nil || len(gameF) != 1 || gameF[0].Category != detect.CategoryGameQuery {
+		t.Fatalf("GameQueryDetector got (%+v, %v), want 1 GameQuery finding", gameF, err)
+	}
+}
+
+func TestConntrackAndPortScanWithSelfProbeExclusion(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+
+	ctF, err := detnet.NewConntrackDetector().Evaluate(ctx, detect.Snapshot{
+		At:        now,
+		Conntrack: learn.ConntrackStats{Count: 62000, Max: 65536, Ratio: 0.946},
+	})
+	if err != nil || len(ctF) != 1 || ctF[0].Severity != detect.SeverityCritical {
+		t.Fatalf("ConntrackDetector got (%+v, %v), want critical conntrack finding", ctF, err)
+	}
+
+	// Self-probes from loopback 127.0.0.1 and host IP 203.0.113.10 MUST be excluded,
+	// while remote scanner 198.51.100.55 hitting 20 distinct ports MUST be flagged.
+	var samples []capture.PacketSample
+	for p := uint16(1000); p < 1000+defaults.PortScanDistinctPortsThreshold+5; p++ {
+		samples = append(samples,
+			capture.PacketSample{
+				SrcIP:     netip.MustParseAddr("127.0.0.1"),
+				DstPort:   p,
+				Transport: protocol.TransportTCP,
+				Direction: protocol.DirectionIngress,
+				TCPFlags:  0x02,
+			},
+			capture.PacketSample{
+				SrcIP:     netip.MustParseAddr("203.0.113.10"),
+				DstPort:   p,
+				Transport: protocol.TransportTCP,
+				Direction: protocol.DirectionIngress,
+				TCPFlags:  0x02,
+			},
+			capture.PacketSample{
+				SrcIP:     netip.MustParseAddr("198.51.100.55"),
+				DstPort:   p,
+				Transport: protocol.TransportTCP,
+				Direction: protocol.DirectionIngress,
+				TCPFlags:  0x02,
+			},
+		)
+	}
+
+	scanF, err := detnet.NewPortScanDetector().Evaluate(ctx, detect.Snapshot{
+		At: now,
+		Inventory: discovery.Inventory{
+			Network: discovery.NetworkInfo{
+				HostIPs: []netip.Addr{netip.MustParseAddr("203.0.113.10")},
+			},
+		},
+		Samples: samples,
+	})
+	if err != nil || len(scanF) != 1 || len(scanF[0].Sources) != 1 || scanF[0].Sources[0] != netip.MustParseAddr("198.51.100.55") {
+		t.Fatalf("PortScanDetector got (%+v, %v), want ONLY remote scanner 198.51.100.55", scanF, err)
+	}
+}

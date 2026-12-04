@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.26.11"
+  GOLANGCI_LINT_VERSION: "v2.15.0"
+
+jobs:
+  lint-and-bpf:
+    name: Lint & BPF Parity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Build reproducible toolchain image & verify bpf2go parity
+        run: |
+          docker build -f build/Dockerfile -t adarga-build:dev .
+          docker run --rm -v "${{ github.workspace }}:/src" -w /src adarga-build:dev \
+            bash -c "make bpf-check"
+
+      - name: Run golangci-lint (production + unit tests)
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          args: run ./...
+
+      - name: Run golangci-lint (integration tests)
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          args: run --build-tags=integration ./test/...
+
+      - name: Verify formatting (gofumpt + goimports)
+        run: |
+          golangci-lint fmt --diff ./...
+
+  unit-tests:
+    name: Unit Tests (-race)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Run unit tests with race detector and coverage
+        run: |
+          CGO_ENABLED=1 go test -race -count=1 -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 1
+
+  integration-netns:
+    name: Integration Tests (Linux Netns, XDP, TC, nftables, iptables)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Install networking utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iproute2 nftables iptables ipset
+
+      - name: Run live Linux netns integration tests
+        run: |
+          sudo sysctl -w net.ipv4.ip_forward=1
+          sudo modprobe ip_set ip_set_hash_net xt_set 2>/dev/null || true
+          sudo env "PATH=$PATH" "GOPATH=$(go env GOPATH)" "GOMODCACHE=$(go env GOMODCACHE)" "GOCACHE=$(go env GOCACHE)" \
+            go test -race -tags=integration -count=1 -v ./test/...
+
+  security:
+    name: Vulnerability & Module Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Verify go.sum integrity
+        run: go mod verify
+
+      - name: Run govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+  build:
+    name: Static Build (${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    needs: [lint-and-bpf, unit-tests, security]
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Build static Linux binary (CGO_ENABLED=0)
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.goarch }} \
+            go build -trimpath -ldflags="-s -w" -o dist/adarga-linux-${{ matrix.goarch }} ./cmd/adarga
+          file dist/adarga-linux-${{ matrix.goarch }}
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: adarga-linux-${{ matrix.goarch }}
+          path: dist/adarga-linux-${{ matrix.goarch }}
+          retention-days: 7
