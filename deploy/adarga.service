@@ -1,0 +1,43 @@
+[Unit]
+Description=Adarga Autonomous DDoS & Abuse Protection Agent
+Documentation=https://github.com/HybridMind1337/Adarga
+Wants=network-pre.target
+After=network-pre.target local-fs.target
+Before=network-online.target docker.service wings.service nginx.service apache2.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/adarga run --config /etc/adarga/config.json --json-logs
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+
+# Least-privilege Linux capabilities (kernel >= 5.8).
+# install.sh installs a drop-in adding CAP_SYS_ADMIN on kernels < 5.8.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON
+
+# Filesystem & process hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/adarga /run/adarga /var/log/adarga
+RuntimeDirectory=adarga
+RuntimeDirectoryMode=0700
+StateDirectory=adarga
+StateDirectoryMode=0700
+LogsDirectory=adarga
+LogsDirectoryMode=0750
+
+# Resource guardrails
+MemoryMax=256M
+LimitNOFILE=65536
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target

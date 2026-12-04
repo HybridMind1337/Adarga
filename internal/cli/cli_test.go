@@ -43,6 +43,26 @@ func TestCLIBanUnbanWhitelistPanicAndVersion(t *testing.T) {
 				if encErr := json.NewEncoder(w).Encode([]any{}); encErr != nil {
 					t.Errorf("encode whitelist: %v", encErr)
 				}
+			case "POST /v1/notify/test":
+				if encErr := json.NewEncoder(w).Encode(map[string]any{
+					"results": map[string]string{"critical": "ok", "warning": "ok"},
+				}); encErr != nil {
+					t.Errorf("encode notify test: %v", encErr)
+				}
+			case "GET /v1/status":
+				if encErr := json.NewEncoder(w).Encode(map[string]any{
+					"version": "v1.0.0", "firewall_backend": "nftables", "capture_mode": "xdp_native",
+				}); encErr != nil {
+					t.Errorf("encode status: %v", encErr)
+				}
+			case "GET /v1/incidents":
+				if encErr := json.NewEncoder(w).Encode([]any{}); encErr != nil {
+					t.Errorf("encode incidents: %v", encErr)
+				}
+			case "POST /v1/update":
+				if encErr := json.NewEncoder(w).Encode(map[string]string{"status": "already up to date"}); encErr != nil {
+					t.Errorf("encode update: %v", encErr)
+				}
 			default:
 				w.WriteHeader(http.StatusOK)
 			}
@@ -93,11 +113,23 @@ func TestCLIBanUnbanWhitelistPanicAndVersion(t *testing.T) {
 	if got := run("resume"); !strings.Contains(got, "resume complete") {
 		t.Fatalf("unexpected resume output: %q", got)
 	}
+	if got := run("notify", "test", "--channel", "all"); !strings.Contains(got, "channel critical") {
+		t.Fatalf("unexpected notify test output: %q", got)
+	}
+	if got := run("status"); !strings.Contains(got, "firewall=nftables") {
+		t.Fatalf("unexpected status output: %q", got)
+	}
+	if got := run("incidents"); !strings.Contains(got, "no recorded incidents") {
+		t.Fatalf("unexpected incidents output: %q", got)
+	}
+	if got := run("update"); !strings.Contains(got, "already up to date") {
+		t.Fatalf("unexpected update output: %q", got)
+	}
 
 	mu.Lock()
 	gotCalls := append([]string(nil), calls...)
 	mu.Unlock()
-	if len(gotCalls) != 8 {
-		t.Fatalf("expected 8 daemon API calls, got %d: %v", len(gotCalls), gotCalls)
+	if len(gotCalls) != 12 {
+		t.Fatalf("expected 12 daemon API calls, got %d: %v", len(gotCalls), gotCalls)
 	}
 }

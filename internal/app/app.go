@@ -1,0 +1,344 @@
+// Package app assembles all Adarga subsystems via explicit dependency injection
+// (zero mutable globals) and orchestrates their concurrent errgroup lifecycle.
+package app
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/hybridmind1337/adarga/internal/api"
+	"github.com/hybridmind1337/adarga/internal/capture"
+	"github.com/hybridmind1337/adarga/internal/config"
+	"github.com/hybridmind1337/adarga/internal/detect"
+	_ "github.com/hybridmind1337/adarga/internal/detect/host" // Register host integrity detector.
+	_ "github.com/hybridmind1337/adarga/internal/detect/log"  // Register SSH/Web log detectors.
+	_ "github.com/hybridmind1337/adarga/internal/detect/net"  // Register L3/L4 & game detectors.
+	"github.com/hybridmind1337/adarga/internal/discovery"
+	"github.com/hybridmind1337/adarga/internal/firewall"
+	"github.com/hybridmind1337/adarga/internal/forensics"
+	"github.com/hybridmind1337/adarga/internal/intel"
+	"github.com/hybridmind1337/adarga/internal/kit/clock"
+	"github.com/hybridmind1337/adarga/internal/learn"
+	"github.com/hybridmind1337/adarga/internal/metrics"
+	"github.com/hybridmind1337/adarga/internal/notify"
+	"github.com/hybridmind1337/adarga/internal/notify/discord"
+	"github.com/hybridmind1337/adarga/internal/protocol"
+	"github.com/hybridmind1337/adarga/internal/respond"
+	"github.com/hybridmind1337/adarga/internal/store"
+	"github.com/hybridmind1337/adarga/internal/updater"
+	"github.com/hybridmind1337/adarga/internal/whitelist"
+)
+
+// Options injects runtime configuration and optional test overrides into App.
+type Options struct {
+	Version        string
+	Config         config.Config
+	Clock          clock.Clock
+	Logger         *slog.Logger
+	Discoverer     discovery.Discoverer
+	CaptureSource  capture.Source
+	Firewall       firewall.Backend
+	RequireRootUID bool
+}
+
+// App owns the fully wired Adarga runtime graph.
+type App struct {
+	version   string
+	cfg       config.Config
+	clk       clock.Clock
+	log       *slog.Logger
+	startedAt time.Time
+
+	st        *store.Store
+	disc      discovery.Discoverer
+	wl        *whitelist.List
+	fwBackend firewall.Backend
+	guard     *firewall.Guard
+	capSrc    capture.Source
+	collector *metrics.Collector
+	learner   *learn.StoreEngine
+	detectors []detect.Detector
+	coord     *respond.Engine
+	intelEng  *intel.Engine
+	recorder  *forensics.Recorder
+	incRepo   *forensics.IncidentRepository
+	notifier  notify.Notifier
+	disp      *notify.Dispatcher
+	control   *api.ControlServer
+	metricsS  *api.MetricsServer
+	upd       *updater.Client
+
+	invMu   sync.RWMutex
+	inv     discovery.Inventory
+	host    notify.HostMeta
+	samples []capture.PacketSample
+	sampMu  sync.Mutex
+}
+
+// New constructs and initializes the entire Adarga daemon runtime graph.
+func New(ctx context.Context, opts Options) (*App, error) {
+	a := initBaseApp(opts)
+
+	st, err := store.Open(ctx, opts.Config.StorePath, store.Options{Clock: a.clk})
+	if err != nil {
+		return nil, fmt.Errorf("open store: %w", err)
+	}
+	a.st = st
+
+	if err := a.initDiscoveryAndWhitelist(ctx, opts); err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	if err := a.initProtectionPipeline(ctx, opts); err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	a.initAPIsAndUpdater(opts)
+	return a, nil
+}
+
+func initBaseApp(opts Options) *App {
+	clk := opts.Clock
+	if clk == nil {
+		clk = clock.NewReal()
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &App{
+		version:   opts.Version,
+		cfg:       opts.Config,
+		clk:       clk,
+		log:       logger,
+		startedAt: clk.Now().UTC(),
+		detectors: instantiateDetectors(),
+		recorder:  forensics.NewRecorder(forensics.Options{OutputDir: opts.Config.ForensicsDir}),
+		metricsS:  api.NewMetricsServer(opts.Config.MetricsAddr),
+	}
+}
+
+func (a *App) initDiscoveryAndWhitelist(ctx context.Context, opts Options) error {
+	a.disc = opts.Discoverer
+	if a.disc == nil {
+		a.disc = discovery.NewAgent(discovery.Options{
+			Docker: discovery.AutoDockerClient(),
+			Logger: a.log,
+		})
+	}
+	inv, err := a.disc.Snapshot(ctx)
+	if err != nil {
+		return fmt.Errorf("initial discovery failed: %w", err)
+	}
+	a.inv = inv
+	a.host = buildHostMeta(inv)
+
+	wl, err := whitelist.New(ctx, a.st, a.clk)
+	if err != nil {
+		return fmt.Errorf("init whitelist: %w", err)
+	}
+	if seedErr := wl.SeedFromInventory(ctx, inv); seedErr != nil {
+		return fmt.Errorf("seed whitelist from discovery: %w", seedErr)
+	}
+	a.wl = wl
+	return nil
+}
+
+func (a *App) initProtectionPipeline(ctx context.Context, opts Options) error {
+	discordN := discord.New(discord.Config{
+		CriticalURL: opts.Config.Discord.CriticalURL,
+		WarningURL:  opts.Config.Discord.WarningURL,
+		InfoURL:     opts.Config.Discord.InfoURL,
+		Clock:       a.clk,
+	})
+	a.notifier = discordN
+	a.disp = notify.NewDispatcher(notify.DispatcherOptions{
+		Notifier:   discordN,
+		Store:      a.st,
+		Aggregator: notify.NewAggregator(a.host, 0, 0, 0),
+		Clock:      a.clk,
+		Logger:     a.log,
+	})
+	if _, loadErr := a.disp.LoadPending(ctx); loadErr != nil {
+		a.log.WarnContext(ctx, "failed to load persisted critical alerts", "error", loadErr)
+	}
+
+	a.fwBackend = opts.Firewall
+	if a.fwBackend == nil {
+		a.fwBackend = selectFirewallBackend(ctx, a.log)
+	}
+	a.guard = firewall.NewGuard(a.fwBackend, a.wl, extractSSHPorts(a.inv))
+	if opts.Config.ObserveOnly || a.fwBackend == nil {
+		a.guard.SetObserveOnly(true)
+	}
+	if ensureErr := a.guard.EnsureBase(ctx); ensureErr != nil {
+		a.log.WarnContext(ctx, "firewall base setup failed; switching to observe-only mode", "error", ensureErr)
+		a.guard.SetObserveOnly(true)
+	}
+
+	return a.initEngines(ctx, opts)
+}
+
+func (a *App) initEngines(ctx context.Context, opts Options) error {
+	alertAdapter := &notify.RespondAlertAdapter{
+		Meta:   a.host,
+		Submit: a.disp.Submit,
+	}
+	coord, err := respond.NewEngine(respond.Options{
+		Guard:     a.guard,
+		Whitelist: a.wl,
+		Store:     a.st,
+		Clock:     a.clk,
+		Logger:    a.log,
+		Alerts:    alertAdapter,
+	})
+	if err != nil {
+		return fmt.Errorf("init respond engine: %w", err)
+	}
+	if recErr := coord.ReconcileStartup(ctx); recErr != nil {
+		a.log.WarnContext(ctx, "startup firewall reconcile warning", "error", recErr)
+	}
+	a.coord = coord
+
+	learner, err := learn.NewEngine(ctx, learn.Options{Store: a.st, Clock: a.clk})
+	if err != nil {
+		return fmt.Errorf("init learn engine: %w", err)
+	}
+	a.learner = learner
+
+	a.capSrc = opts.CaptureSource
+	if a.capSrc == nil && a.inv.Network.PrimaryInterface != "" {
+		opened, capErr := capture.Open(ctx, capture.Options{
+			Interface:       a.inv.Network.PrimaryInterface,
+			ForceGenericXDP: opts.Config.ForceGenericXDP,
+			ForceAFPacket:   opts.Config.ForceAFPacket,
+			Clock:           a.clk,
+			Logger:          a.log,
+		})
+		if capErr != nil {
+			a.log.WarnContext(ctx, "packet capture unavailable; continuing with log and host detectors", "error", capErr)
+		} else {
+			a.capSrc = opened
+		}
+	}
+	if a.capSrc != nil {
+		col, colErr := metrics.NewCollector(a.capSrc, a.clk)
+		if colErr != nil {
+			return fmt.Errorf("init metrics collector: %w", colErr)
+		}
+		a.collector = col
+	}
+
+	a.intelEng = intel.NewEngine(intel.Config{
+		Whitelist:    a.wl,
+		LocalSubnets: a.inv.Network.LocalSubnets,
+		Store:        a.st,
+		Logger:       a.log,
+	})
+	if _, cacheErr := a.intelEng.LoadCache(ctx); cacheErr != nil {
+		a.log.WarnContext(ctx, "threat intel cache load warning", "error", cacheErr)
+	}
+	a.incRepo = forensics.NewIncidentRepository(a.st)
+	return nil
+}
+
+func (a *App) initAPIsAndUpdater(opts Options) {
+	execPath, execErr := os.Executable()
+	if execErr != nil {
+		execPath = ""
+	}
+	a.upd = updater.New(updater.Options{
+		CurrentVersion: opts.Version,
+		ManifestURL:    opts.Config.ReleaseURL,
+		BinaryPath:     execPath,
+		Store:          a.st,
+	})
+	a.control = api.NewControlServer(api.ControlDeps{
+		SocketPath:     opts.Config.SocketPath,
+		RequireRootUID: opts.RequireRootUID,
+		Coordinator:    a.coord,
+		Whitelist:      a.wl,
+		SyncWhitelistFn: func(sCtx context.Context) error {
+			return a.guard.SyncWhitelist(sCtx)
+		},
+		Incidents: a.incRepo,
+		Notifier:  a.notifier,
+		StatusFn:  a.Status,
+		UpdateFn:  a.triggerUpdate,
+		Logger:    a.log,
+	})
+}
+
+// Status returns a live point-in-time operational summary for CLI and API.
+func (a *App) Status(ctx context.Context) api.StatusSnapshot {
+	fwName := "none"
+	if a.fwBackend != nil {
+		fwName = a.fwBackend.Name()
+	}
+	capMode, egMode := "none", "none"
+	if a.capSrc != nil {
+		capMode = a.capSrc.Mode().String()
+		egMode = a.capSrc.EgressMode().String()
+	}
+	bans, banErr := a.coord.ListBans(ctx)
+	if banErr != nil {
+		bans = nil
+	}
+	return api.StatusSnapshot{
+		Version:            a.version,
+		Uptime:             a.clk.Now().UTC().Sub(a.startedAt),
+		FirewallBackend:    fwName,
+		CaptureMode:        capMode,
+		EgressMode:         egMode,
+		ObserveOnly:        a.guard.ObserveOnly(),
+		ProtectionDisabled: a.coord.IsDisabled(),
+		ActiveBans:         len(bans),
+		StartedAt:          a.startedAt,
+	}
+}
+
+func instantiateDetectors() []detect.Detector {
+	factories := detect.Factories()
+	out := make([]detect.Detector, 0, len(factories))
+	for _, f := range factories {
+		out = append(out, f())
+	}
+	return out
+}
+
+func selectFirewallBackend(ctx context.Context, logger *slog.Logger) firewall.Backend {
+	for _, b := range firewall.NewBackends() {
+		ok, err := b.Available(ctx)
+		if err == nil && ok {
+			logger.InfoContext(ctx, "selected firewall backend", "backend", b.Name())
+			return b
+		}
+	}
+	logger.WarnContext(ctx, "no kernel firewall backend available; running in observe-only mode")
+	return nil
+}
+
+func extractSSHPorts(inv discovery.Inventory) []uint16 {
+	var ports []uint16
+	for _, svc := range inv.Services {
+		if svc.Protocol == protocol.ProtocolSSH && svc.Port > 0 {
+			ports = append(ports, svc.Port)
+		}
+	}
+	return ports
+}
+
+func buildHostMeta(inv discovery.Inventory) notify.HostMeta {
+	ip := ""
+	if len(inv.Network.HostIPs) > 0 {
+		ip = inv.Network.HostIPs[0].String()
+	}
+	return notify.HostMeta{
+		Hostname: inv.System.Hostname,
+		HostIP:   ip,
+	}
+}

@@ -33,8 +33,11 @@ Adarga requires no manual threshold tuning or rule authoring. At startup it disc
 | **Kernel-Aggregated Capture** | Embedded XDP ingress + TC egress (`TCX` on kernels >= 6.6, `clsact` fallback) + pure-Go `AF_PACKET TPACKET_V3` fallback | Per-CPU kernel counters, bounded `BPF_MAP_TYPE_LRU_HASH` talkers, rate-capped `BPF_MAP_TYPE_RINGBUF` sampling, zero CGO (`libpcap` not required) |
 | **Adaptive Baseline & Reputation** | Hierarchical seasonal model (`global` -> `24h` -> `168h`), O(1)-memory P² quantiles + streaming MAD + EWMA | 3-layer baseline poisoning guard (attack freeze, outlier rejection, slow-ramp growth cap); bounded-LRU reputation created **only** after proven TCP (`conntrack ASSURED`) or game challenge handshakes |
 | **L3/L4, Game & Signature Engine** | Volumetric, NIC uplink over-capacity, TCP SYN, UDP/amplification, ICMP, GoldSrc/Source A2S & Minecraft query floods, conntrack exhaustion, port scan | Automatic statistical `offset + value + mask` XDP signature extraction gated at >= 80% attack recall and <= 1% baseline false-positive rate |
+| **Log & Host Compromise Detection** | SSH brute force, web login brute force, L7 HTTP flood (per-IP, per-URL, per-User-Agent), trusted CDN real-IP resolution, host integrity & egress abuse | Rotation-safe log tailer, Cloudflare-verified XFF parsing (anti-spoofing), `/etc/passwd`/UID-0, cron/systemd, SUID, critical binary SHA-256, rogue CPU, outbound SMTP/scan detection |
 | **Container-Safe Firewall** | `nftables` (`table inet adarga`) and `iptables + ipset` (`hash:net timeout`) | Pre-DNAT `raw PREROUTING (-300)` ingress + `FORWARD`/`OUTPUT` egress (protects both host and DNAT'd Docker/Pterodactyl containers); two-stage host & container `SYNPROXY` |
 | **Escalation & Safety Guard** | 6-level escalation ladder (`0` observe -> `5` over-capacity), ban-rate circuit breaker, IPv6 `/64` normalization, non-spoofed `/24` consolidation | Every rule validated by `firewall.Guard` + kernel allow sets (`adarga_allow_v4/v6`); persistent `panic` / `resume` state across restarts |
+| **Threat Intel & Forensics** | Spamhaus DROP v4/v6 JSON, FireHOL level1, public-NIC-only bogons, Tor exit flag, optional TCP-only AbuseIPDB, PCAP ring dump | Whitelist and local/Docker subnets always override feeds; offline `bbolt` cache; 256 MiB disk-rotated Wireshark `.pcap` dumps + incident timelines (TTD/TTM) |
+| **Discord Alerting & Signed Updates** | Multi-channel (`critical`/`warning`/`info`) rich embeds, ban aggregation, persistent `bbolt` critical queue, HTTP 429 `Retry-After`, minisign Ed25519 self-updater | Zero lost critical alerts across restarts; strict SemVer anti-downgrade; atomic binary swap + paired binary and pre-migration DB rollback |
 
 ---
 
@@ -58,15 +61,24 @@ Adarga requires no manual threshold tuning or rule authoring. At startup it disc
 - **Privileged Control Boundary:** All mutating operator commands (`ban`, `unban`, `whitelist`, `panic`, `resume`, `update`) communicate exclusively over a root-owned Unix domain socket (`/run/adarga/adarga.sock`, `0600`, `SO_PEERCRED` verified). Loopback TCP (`127.0.0.1:9477`) is reserved strictly for read-only Prometheus metrics.
 - **Resilient State Persistence:** Embedded `bbolt` database with lock timeouts, versioned forward migrations, and automatic free-space-checked pre-migration snapshots for safe rollbacks.
 
-Detailed architectural specifications and interface contracts are documented in [docs/architecture.md](docs/architecture.md).
+Detailed documentation:
+- Architecture & interface contracts: [docs/architecture.md](docs/architecture.md)
+- Operator Runbook (EN): [docs/runbook.md](docs/runbook.md)
+- Quickstart Guide (BG): [docs/quickstart-bg.md](docs/quickstart-bg.md)
+- External Heartbeat / Dead Man's Switch: [docs/heartbeat.md](docs/heartbeat.md)
 
 ---
 
 ## Operator CLI Quick Reference
 
 ```bash
-# Inspect detected host, NICs, firewall capabilities, containers, services, and active admin sessions
+# Install on a Linux VPS (hardened systemd unit, logrotate, active SSH admin lock-in)
+sudo ./deploy/install.sh ./bin/adarga
+
+# Inspect live daemon status, discovered environment, and recent incidents
+adarga status
 adarga discover
+adarga incidents
 
 # Temporarily ban an IP or CIDR (ingress or egress; IPv6 automatically normalized to minimum /64)
 adarga ban 198.51.100.42 --ttl 15m --direction ingress --reason "confirmed abuse"
@@ -77,6 +89,10 @@ adarga bans
 adarga whitelist list
 adarga whitelist add 203.0.113.10/32 --reason "office bastion"
 adarga whitelist remove 203.0.113.10/32
+
+# Verify Discord webhook delivery and check for signed updates
+adarga notify test
+adarga update
 
 # Emergency rollback (works online via daemon socket or offline directly against kernel)
 adarga panic

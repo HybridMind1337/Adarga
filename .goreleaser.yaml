@@ -1,0 +1,68 @@
+version: 2
+
+project_name: adarga
+
+before:
+  hooks:
+    - go mod verify
+    - go test -count=1 ./...
+
+builds:
+  - id: adarga
+    main: ./cmd/adarga
+    binary: adarga
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/hybridmind1337/adarga/internal/cli.Version={{.Version}}
+      - -X github.com/hybridmind1337/adarga/internal/cli.Commit={{.ShortCommit}}
+      - -X github.com/hybridmind1337/adarga/internal/cli.BuildDate={{.Date}}
+      - -X github.com/hybridmind1337/adarga/internal/updater.ReleasePublicKey={{.Env.MINISIGN_PUB}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - deploy/install.sh
+      - deploy/adarga.service
+      - deploy/adarga.logrotate
+      - docs/runbook.md
+      - docs/quickstart-bg.md
+      - docs/heartbeat.md
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+signs:
+  - cmd: minisign
+    args:
+      - -S
+      - -s
+      - "{{ .Env.MINISIGN_KEY }}"
+      - -m
+      - "${artifact}"
+      - -x
+      - "${signature}"
+    signature: "${artifact}.minisig"
+    artifacts: checksum
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"

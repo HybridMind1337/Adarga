@@ -1,0 +1,109 @@
+// Package config provides minimal runtime configuration for Adarga (Discord
+// webhook URLs, optional API keys, and file paths). All operational detection
+// and response thresholds remain zero-config in internal/defaults/.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/hybridmind1337/adarga/internal/defaults"
+)
+
+const (
+	// DefaultConfigPath is the standard Linux configuration file location.
+	DefaultConfigPath = "/etc/adarga/config.json"
+	// DefaultForensicsDir is the default directory for rotated incident PCAP dumps.
+	DefaultForensicsDir = "/var/lib/adarga/pcaps"
+)
+
+// DiscordConfig holds optional per-channel Discord webhook URLs.
+type DiscordConfig struct {
+	CriticalURL string `json:"critical_url,omitempty"`
+	WarningURL  string `json:"warning_url,omitempty"`
+	InfoURL     string `json:"info_url,omitempty"`
+}
+
+// Config captures minimal operator-supplied settings with zero mandatory tuning knobs.
+type Config struct {
+	StorePath       string        `json:"store_path,omitempty"`
+	SocketPath      string        `json:"socket_path,omitempty"`
+	MetricsAddr     string        `json:"metrics_addr,omitempty"`
+	ForensicsDir    string        `json:"forensics_dir,omitempty"`
+	ReleaseURL      string        `json:"release_url,omitempty"`
+	AbuseIPDBAPIKey string        `json:"abuseipdb_api_key,omitempty"`
+	ForceGenericXDP bool          `json:"force_generic_xdp,omitempty"`
+	ForceAFPacket   bool          `json:"force_af_packet,omitempty"`
+	ObserveOnly     bool          `json:"observe_only,omitempty"`
+	Discord         DiscordConfig `json:"discord"`
+}
+
+// Default returns a zero-config Config populated with safe Linux defaults.
+func Default() Config {
+	return Config{
+		StorePath:    defaults.DefaultStorePath,
+		SocketPath:   defaults.ControlSocketPath,
+		MetricsAddr:  defaults.MetricsListenAddr,
+		ForensicsDir: DefaultForensicsDir,
+	}
+}
+
+// Load reads JSON config from path (if it exists), fills missing defaults, and
+// applies ADARGA_* environment variable overrides. A missing config file is NOT an error.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	if path != "" {
+		raw, err := os.ReadFile(filepath.Clean(path))
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return Config{}, fmt.Errorf("read config %q: %w", path, err)
+			}
+		} else if strings.TrimSpace(string(raw)) != "" {
+			if unmarshalErr := json.Unmarshal(raw, &cfg); unmarshalErr != nil {
+				return Config{}, fmt.Errorf("parse config %q: %w", path, unmarshalErr)
+			}
+		}
+	}
+
+	applyEnvOverrides(&cfg)
+	applyMissingDefaults(&cfg)
+	return cfg, nil
+}
+
+func applyEnvOverrides(cfg *Config) {
+	setIfEnv(&cfg.StorePath, "ADARGA_DB_PATH")
+	setIfEnv(&cfg.SocketPath, "ADARGA_SOCKET_PATH")
+	setIfEnv(&cfg.MetricsAddr, "ADARGA_METRICS_ADDR")
+	setIfEnv(&cfg.ForensicsDir, "ADARGA_FORENSICS_DIR")
+	setIfEnv(&cfg.ReleaseURL, "ADARGA_RELEASE_URL")
+	setIfEnv(&cfg.AbuseIPDBAPIKey, "ADARGA_ABUSEIPDB_KEY")
+	setIfEnv(&cfg.Discord.CriticalURL, "ADARGA_DISCORD_CRITICAL")
+	setIfEnv(&cfg.Discord.WarningURL, "ADARGA_DISCORD_WARNING")
+	setIfEnv(&cfg.Discord.InfoURL, "ADARGA_DISCORD_INFO")
+}
+
+func setIfEnv(dst *string, envKey string) {
+	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+		*dst = v
+	}
+}
+
+func applyMissingDefaults(cfg *Config) {
+	def := Default()
+	if cfg.StorePath == "" {
+		cfg.StorePath = def.StorePath
+	}
+	if cfg.SocketPath == "" {
+		cfg.SocketPath = def.SocketPath
+	}
+	if cfg.MetricsAddr == "" {
+		cfg.MetricsAddr = def.MetricsAddr
+	}
+	if cfg.ForensicsDir == "" {
+		cfg.ForensicsDir = def.ForensicsDir
+	}
+}

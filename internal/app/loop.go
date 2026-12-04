@@ -1,0 +1,277 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/hybridmind1337/adarga/internal/api"
+	"github.com/hybridmind1337/adarga/internal/capture"
+	"github.com/hybridmind1337/adarga/internal/defaults"
+	"github.com/hybridmind1337/adarga/internal/detect"
+	"github.com/hybridmind1337/adarga/internal/discovery"
+	"github.com/hybridmind1337/adarga/internal/metrics"
+	"github.com/hybridmind1337/adarga/internal/notify"
+)
+
+const (
+	telemetryTickInterval  = 1 * time.Second
+	baselineSaveInterval   = 5 * time.Minute
+	dailyReportInterval    = 24 * time.Hour
+	maxBufferedSamplesTick = 256
+	discoveryDeltaBuffer   = 4
+)
+
+// Run starts all concurrent Adarga subsystems under errgroup and blocks until
+// ctx is cancelled or a fatal component error occurs, then performs clean shutdown.
+func (a *App) Run(ctx context.Context) error {
+	defer a.shutdown(ctx)
+
+	a.emitStartupNotifications(ctx)
+
+	g, gCtx := errgroup.WithContext(ctx)
+
+	g.Go(func() error { return a.disp.Run(gCtx) })
+	g.Go(func() error { return a.control.ListenAndServe(gCtx) })
+	g.Go(func() error { return a.metricsS.ListenAndServe(gCtx) })
+	g.Go(func() error { return a.runDiscoveryWatch(gCtx) })
+	g.Go(func() error { return a.runIntelRefresh(gCtx) })
+	g.Go(func() error { return a.runTelemetryLoop(gCtx) })
+	if a.capSrc != nil {
+		g.Go(func() error { return a.runSampleCollector(gCtx) })
+	}
+
+	return g.Wait()
+}
+
+func (a *App) emitStartupNotifications(ctx context.Context) {
+	now := a.clk.Now().UTC()
+	a.invMu.RLock()
+	inv := a.inv
+	a.invMu.RUnlock()
+
+	if err := a.disp.Submit(ctx, notify.BuildDiscoverySummaryEvent(a.host, inv, now)); err != nil {
+		a.log.WarnContext(ctx, "failed to enqueue discovery summary", "error", err)
+	}
+	if warn := a.guard.StartupWarning(); warn != "" {
+		ev := notify.BuildLifecycleEvent(a.host, notify.EventKernelWarning, notify.ChannelWarning, "Adarga Startup Warning", warn, now)
+		if err := a.disp.Submit(ctx, ev); err != nil {
+			a.log.WarnContext(ctx, "failed to enqueue startup warning", "error", err)
+		}
+	}
+}
+
+func (a *App) runDiscoveryWatch(ctx context.Context) error {
+	updates := make(chan discovery.InventoryDelta, discoveryDeltaBuffer)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case delta := <-updates:
+				a.invMu.Lock()
+				a.inv = delta.Snapshot
+				a.invMu.Unlock()
+				a.guard.SetSSHPorts(extractSSHPorts(delta.Snapshot))
+				a.intelEng.SetLocalSubnets(delta.Snapshot.Network.LocalSubnets)
+				if err := a.wl.SeedFromInventory(ctx, delta.Snapshot); err != nil {
+					a.log.WarnContext(ctx, "failed to refresh whitelist from inventory delta", "error", err)
+				}
+			}
+		}
+	}()
+	if err := a.disc.Watch(ctx, updates); err != nil && ctx.Err() == nil {
+		a.log.WarnContext(ctx, "discovery watch stopped", "error", err)
+	}
+	return nil
+}
+
+func (a *App) runIntelRefresh(ctx context.Context) error {
+	ticker := time.NewTicker(defaults.IntelRefreshInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if err := a.intelEng.Refresh(ctx); err != nil {
+				a.log.WarnContext(ctx, "periodic threat intel refresh had errors", "error", err)
+			}
+		}
+	}
+}
+
+func (a *App) runSampleCollector(ctx context.Context) error {
+	ch := make(chan capture.PacketSample, defaults.SampleChannelBuffer)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case s := <-ch:
+				a.sampMu.Lock()
+				if len(a.samples) < maxBufferedSamplesTick {
+					a.samples = append(a.samples, s)
+				}
+				a.sampMu.Unlock()
+			}
+		}
+	}()
+	if err := a.capSrc.Samples(ctx, ch); err != nil && ctx.Err() == nil {
+		a.log.WarnContext(ctx, "capture sample stream ended", "error", err)
+	}
+	return nil
+}
+
+func (a *App) runTelemetryLoop(ctx context.Context) error {
+	tick := time.NewTicker(telemetryTickInterval)
+	defer tick.Stop()
+	saveTick := time.NewTicker(baselineSaveInterval)
+	defer saveTick.Stop()
+	dailyTick := time.NewTicker(dailyReportInterval)
+	defer dailyTick.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+			a.evaluateTick(ctx)
+		case <-saveTick.C:
+			if err := a.learner.Save(ctx); err != nil {
+				a.log.WarnContext(ctx, "periodic baseline save failed", "error", err)
+			}
+		case <-dailyTick.C:
+			a.emitDailyReport(ctx)
+		}
+	}
+}
+
+func (a *App) evaluateTick(ctx context.Context) {
+	now := a.clk.Now().UTC()
+	var traffic metrics.Snapshot
+	if a.collector != nil {
+		if polled, err := a.collector.Poll(ctx); err == nil {
+			traffic = polled
+		}
+	}
+
+	a.invMu.RLock()
+	inv := a.inv
+	a.invMu.RUnlock()
+
+	a.sampMu.Lock()
+	samples := a.samples
+	a.samples = nil
+	a.sampMu.Unlock()
+
+	snap := detect.Snapshot{
+		At:        now,
+		Traffic:   traffic,
+		Samples:   samples,
+		Inventory: inv,
+		Baseline:  a.learner,
+	}
+
+	var allFindings []detect.Finding
+	for _, det := range a.detectors {
+		findings, err := det.Evaluate(ctx, snap)
+		if err != nil {
+			a.log.WarnContext(ctx, "detector evaluation error", "detector", det.Name(), "error", err)
+			continue
+		}
+		allFindings = append(allFindings, findings...)
+	}
+
+	underAttack := len(allFindings) > 0
+	a.learner.Observe("host", metrics.MetricPPS, traffic.IngressPPS, now, underAttack)
+	a.learner.Observe("host:egress", metrics.MetricPPS, traffic.EgressPPS, now, underAttack)
+
+	if underAttack {
+		if _, err := a.coord.Handle(ctx, allFindings); err != nil {
+			a.log.WarnContext(ctx, "response coordinator error", "error", err)
+		}
+	}
+
+	a.publishMetrics(ctx, traffic)
+}
+
+func (a *App) publishMetrics(ctx context.Context, traffic metrics.Snapshot) {
+	bans, banErr := a.coord.ListBans(ctx)
+	if banErr != nil {
+		bans = nil
+	}
+	var capStats capture.Stats
+	if a.capSrc != nil {
+		capStats = a.capSrc.Stats()
+	}
+	a.metricsS.Update(api.MetricsSnapshot{
+		IngressPPS:            traffic.IngressPPS,
+		IngressBPS:            traffic.IngressBPS,
+		EgressPPS:             traffic.EgressPPS,
+		EgressBPS:             traffic.EgressBPS,
+		DroppedPPS:            traffic.DroppedPPS,
+		ActiveBans:            len(bans),
+		ActiveXDPFilters:      capStats.ActiveFilters,
+		ObserveOnly:           a.guard.ObserveOnly(),
+		ProtectionDisabled:    a.coord.IsDisabled(),
+		CaptureSamplesEmitted: capStats.SamplesEmitted,
+		CaptureSamplesDropped: capStats.SamplesDropped,
+	})
+}
+
+func (a *App) emitDailyReport(ctx context.Context) {
+	now := a.clk.Now().UTC()
+	bans, banErr := a.coord.ListBans(ctx)
+	if banErr != nil {
+		bans = nil
+	}
+	rep := notify.DailyReport{
+		PeriodStart: now.Add(-dailyReportInterval),
+		PeriodEnd:   now,
+		ActiveBans:  len(bans),
+		Uptime:      now.Sub(a.startedAt),
+	}
+	if err := a.disp.Submit(ctx, notify.BuildDailyReportEvent(a.host, rep, now)); err != nil {
+		a.log.WarnContext(ctx, "failed to submit daily report", "error", err)
+	}
+}
+
+func (a *App) triggerUpdate(ctx context.Context) (string, error) {
+	rel, avail, err := a.upd.Check(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !avail {
+		return fmt.Sprintf("already up to date (%s)", a.version), nil
+	}
+	if applyErr := a.upd.Apply(ctx, rel); applyErr != nil {
+		return "", applyErr
+	}
+	return fmt.Sprintf("updated to %s; restart service to activate", rel.Manifest.Version), nil
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaults.ShutdownGracePeriod)
+	defer cancel()
+
+	if err := a.disp.FlushBans(shutCtx, true); err != nil {
+		a.log.WarnContext(shutCtx, "shutdown ban flush failed", "error", err)
+	}
+	if err := a.learner.Save(shutCtx); err != nil {
+		a.log.WarnContext(shutCtx, "shutdown baseline save failed", "error", err)
+	}
+	if a.capSrc != nil {
+		if err := a.capSrc.Close(); err != nil {
+			a.log.WarnContext(shutCtx, "capture close failed", "error", err)
+		}
+	}
+	if a.st != nil {
+		if err := a.st.Close(); err != nil {
+			a.log.WarnContext(shutCtx, "store close failed", "error", err)
+		}
+	}
+}
