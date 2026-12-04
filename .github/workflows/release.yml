@@ -143,9 +143,10 @@ jobs:
 
           UPLOAD_FILES=(dist/manifest.json)
 
-          # Keyless Sigstore Cosign signing (GitHub OIDC) for every release artifact.
+          # Keyless Sigstore Cosign signing (GitHub OIDC) for every release artifact file.
           shopt -s nullglob
-          for artifact in dist/*.tar.gz dist/*.deb dist/*.rpm dist/*.apk dist/adarga_linux_* dist/checksums.txt dist/manifest.json; do
+          for artifact in dist/*.tar.gz dist/*.deb dist/*.rpm dist/*.apk dist/adarga_linux_amd64 dist/adarga_linux_arm64 dist/checksums.txt dist/manifest.json; do
+            [[ -f "${artifact}" ]] || continue
             cosign sign-blob --yes --bundle "${artifact}.sigstore.json" "${artifact}"
             UPLOAD_FILES+=("${artifact}.sigstore.json")
           done
@@ -172,6 +173,7 @@ jobs:
             dist/*.deb
             dist/*.rpm
             dist/*.apk
-            dist/adarga_linux_*
+            dist/adarga_linux_amd64
+            dist/adarga_linux_arm64
             dist/checksums.txt
             dist/manifest.json
