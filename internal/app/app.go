@@ -77,11 +77,14 @@ type App struct {
 	sshDet    *detlog.SSHDetector
 	fleetCli  *fleet.Client
 
-	invMu   sync.RWMutex
-	inv     discovery.Inventory
-	host    notify.HostMeta
-	samples []capture.PacketSample
-	sampMu  sync.Mutex
+	invMu      sync.RWMutex
+	inv        discovery.Inventory
+	host       notify.HostMeta
+	samples    []capture.PacketSample
+	sampMu     sync.Mutex
+	incMu      sync.Mutex
+	recentIncs []fleet.SharedIncident
+	incSeq     uint64
 }
 
 // New constructs and initializes the entire Adarga daemon runtime graph.
@@ -286,19 +289,81 @@ func (a *App) initOptionalIntegrations(opts Options) {
 	}
 	syncInterval := time.Duration(opts.Config.Fleet.SyncInterval) * time.Second
 	a.fleetCli = fleet.NewClient(fleet.ClientOptions{
-		HubURL:       opts.Config.Fleet.HubURL,
-		Token:        opts.Config.Fleet.Token,
-		NodeName:     nodeName,
-		HostIP:       a.host.HostIP,
-		Version:      a.version,
-		ShareBans:    opts.Config.Fleet.ShareBans,
-		SyncInterval: syncInterval,
-		StatusFn:     a.Status,
-		MetricsFn:    a.metricsS.Snapshot,
-		Coordinator:  a.coord,
-		Clock:        a.clk,
-		Logger:       a.log,
+		HubURL:           opts.Config.Fleet.HubURL,
+		Token:            opts.Config.Fleet.Token,
+		NodeName:         nodeName,
+		HostIP:           a.host.HostIP,
+		Version:          a.version,
+		ShareBans:        opts.Config.Fleet.ShareBans,
+		SyncInterval:     syncInterval,
+		StatusFn:         a.Status,
+		MetricsFn:        a.metricsS.Snapshot,
+		ServicesFn:       a.fleetServicesSnapshot,
+		IncidentsFn:      a.fleetIncidentsSnapshot,
+		ApplyWhitelistFn: a.applyFleetWhitelist,
+		NotifyTestFn:     a.triggerFleetNotifyTest,
+		UpdateFn:         a.triggerUpdate,
+		Coordinator:      a.coord,
+		Clock:            a.clk,
+		Logger:           a.log,
 	})
+}
+
+func (a *App) fleetServicesSnapshot() []fleet.NodeService {
+	a.invMu.RLock()
+	svcs := a.inv.Services
+	a.invMu.RUnlock()
+
+	out := make([]fleet.NodeService, 0, len(svcs))
+	for i := range svcs {
+		s := &svcs[i]
+		out = append(out, fleet.NodeService{
+			ID:        s.ID,
+			Port:      s.Port,
+			Transport: s.Transport.String(),
+			Protocol:  s.Protocol.String(),
+			Process:   s.Process,
+			Container: s.Container,
+			Confirmed: s.Confirmed,
+		})
+	}
+	return out
+}
+
+func (a *App) fleetIncidentsSnapshot() []fleet.SharedIncident {
+	a.incMu.Lock()
+	defer a.incMu.Unlock()
+	if len(a.recentIncs) == 0 {
+		return nil
+	}
+	out := make([]fleet.SharedIncident, len(a.recentIncs))
+	copy(out, a.recentIncs)
+	return out
+}
+
+func (a *App) applyFleetWhitelist(ctx context.Context, entries []fleet.WhitelistEntry) error {
+	added := false
+	for i := range entries {
+		e := &entries[i]
+		if _, exists := a.wl.ContainsAddr(e.Prefix.Addr()); !e.Prefix.IsValid() || exists {
+			continue
+		}
+		if err := a.wl.Add(ctx, e.Prefix, fleet.FleetReasonPrefix+e.Reason); err != nil {
+			continue
+		}
+		added = true
+	}
+	if added {
+		return a.guard.SyncWhitelist(ctx)
+	}
+	return nil
+}
+
+func (a *App) triggerFleetNotifyTest(ctx context.Context) error {
+	if a.notifier == nil {
+		return nil
+	}
+	return a.notifier.Test(ctx, notify.ChannelInfo)
 }
 
 func hasJournaldLog(inv discovery.Inventory) bool {

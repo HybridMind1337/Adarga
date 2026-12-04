@@ -5,6 +5,8 @@ import {
   Activity,
   AlertCircle,
   CheckCircle2,
+  Command,
+  Eye,
   Gauge,
   LayoutDashboard,
   Lock,
@@ -13,16 +15,23 @@ import {
   Plus,
   RefreshCw,
   Server,
+  ShieldAlert,
   ShieldBan,
+  ShieldCheck,
   Terminal,
 } from "lucide-react";
 import { AdargaMark } from "@/components/AdargaMark";
 import { AuthGate } from "@/components/AuthGate";
 import { BansPanel } from "@/components/BansPanel";
+import { CommandPalette } from "@/components/CommandPalette";
 import { NodeCommandModal, QuickBanModal } from "@/components/ConfirmModal";
 import { ConnectGuide } from "@/components/ConnectGuide";
+import { GeoAnalytics } from "@/components/GeoAnalytics";
+import { IncidentsPanel } from "@/components/IncidentsPanel";
+import { NodeDrawer } from "@/components/NodeDrawer";
 import { NodesTable } from "@/components/NodesTable";
 import { TelemetryChart } from "@/components/TelemetryChart";
+import { WhitelistPanel } from "@/components/WhitelistPanel";
 import { AuthError, FleetAPI } from "@/lib/api";
 import {
   bpsToMbps,
@@ -30,6 +39,7 @@ import {
   formatNumber,
   type FleetSnapshot,
   type NavView,
+  type NodeCommandAction,
   type NodeHeartbeat,
   type TelemetryPoint,
 } from "@/lib/types";
@@ -53,6 +63,9 @@ export default function FleetDashboardPage() {
 
   const [snapshot, setSnapshot] = useState<FleetSnapshot | null>(null);
   const [history, setHistory] = useState<TelemetryPoint[]>([]);
+  const [nodeHistories, setNodeHistories] = useState<
+    Record<string, TelemetryPoint[]>
+  >({});
   const [view, setView] = useState<NavView>("overview");
   const [pollMs, setPollMs] = useState<number>(5000);
   const [paused, setPaused] = useState(false);
@@ -61,11 +74,13 @@ export default function FleetDashboardPage() {
   const [degraded, setDegraded] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  const [selectedNodeName, setSelectedNodeName] = useState<string | null>(null);
   const [pendingCmd, setPendingCmd] = useState<{
     node: NodeHeartbeat;
     action: "panic" | "resume";
   } | null>(null);
   const [showQuickBan, setShowQuickBan] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastSeq = useRef(0);
 
@@ -92,10 +107,21 @@ export default function FleetDashboardPage() {
     setHydrated(true);
   }, []);
 
-  // 1s clock tick for smooth TTL countdowns.
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
+  }, []);
+
+  // Global Ctrl+K / Cmd+K Command Palette shortcut.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowPalette((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   const api = useMemo(
@@ -112,6 +138,8 @@ export default function FleetDashboardPage() {
     setToken("");
     setSnapshot(null);
     setHistory([]);
+    setNodeHistories({});
+    setSelectedNodeName(null);
     setAuthError(reason);
     setDegraded(false);
   }, []);
@@ -125,7 +153,8 @@ export default function FleetDashboardPage() {
         setAuthError("");
         setDegraded(false);
 
-        const onlineNodes = (snap.nodes ?? []).filter((n) => n.online);
+        const allNodes = snap.nodes ?? [];
+        const onlineNodes = allNodes.filter((n) => n.online);
         const totalPPS = onlineNodes.reduce((a, n) => a + (n.ingress_pps || 0), 0);
         const totalMbps = onlineNodes.reduce(
           (a, n) => a + bpsToMbps(n.ingress_bps || 0),
@@ -149,6 +178,23 @@ export default function FleetDashboardPage() {
             { ts, label, pps: totalPPS, mbps: totalMbps, egressPps: totalEgress },
           ].slice(-MAX_TELEMETRY_POINTS)
         );
+
+        setNodeHistories((prev) => {
+          const next = { ...prev };
+          for (const n of allNodes) {
+            const pt: TelemetryPoint = {
+              ts,
+              label,
+              pps: n.online ? n.ingress_pps || 0 : 0,
+              mbps: n.online ? bpsToMbps(n.ingress_bps || 0) : 0,
+              egressPps: n.online ? n.egress_pps || 0 : 0,
+            };
+            next[n.name] = [...(next[n.name] ?? []), pt].slice(
+              -MAX_TELEMETRY_POINTS
+            );
+          }
+          return next;
+        });
       } catch (err) {
         if (err instanceof AuthError) {
           lockSession("Invalid or expired Fleet Hub token.");
@@ -202,6 +248,28 @@ export default function FleetDashboardPage() {
     }
   };
 
+  const handleBulkAddBan = async (
+    prefixes: string[],
+    ttlSeconds: number,
+    reason: string
+  ) => {
+    if (!api) return;
+    try {
+      const res = await api.bulkAddBan(prefixes, ttlSeconds, reason);
+      const suffix =
+        res.invalid && res.invalid.length > 0
+          ? ` (${res.invalid.length} skipped)`
+          : "";
+      pushToast("success", `Propagated ${res.added} bulk fleet ban(s)${suffix}`);
+      await fetchSnapshot(api);
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Bulk ban failed"
+      );
+    }
+  };
+
   const handleRemoveBan = async (prefix: string) => {
     if (!api) return;
     try {
@@ -213,6 +281,52 @@ export default function FleetDashboardPage() {
         "error",
         err instanceof Error ? err.message : "Failed to remove ban"
       );
+    }
+  };
+
+  const handleAddWhitelist = async (prefix: string, reason: string) => {
+    if (!api) return;
+    try {
+      await api.addWhitelist(prefix, reason);
+      pushToast("success", `Whitelisted ${prefix} across fleet`);
+      await fetchSnapshot(api);
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to add whitelist"
+      );
+    }
+  };
+
+  const handleRemoveWhitelist = async (prefix: string) => {
+    if (!api) return;
+    try {
+      await api.removeWhitelist(prefix);
+      pushToast("success", `Removed ${prefix} from fleet whitelist`);
+      await fetchSnapshot(api);
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to remove whitelist"
+      );
+    }
+  };
+
+  const handleNodeAction = async (
+    node: NodeHeartbeat,
+    action: NodeCommandAction
+  ) => {
+    if (action === "panic" || action === "resume") {
+      setPendingCmd({ node, action });
+      return;
+    }
+    if (!api) return;
+    try {
+      await api.sendNodeCommand(node.name, action);
+      pushToast("success", `Queued ${action.toUpperCase()} for ${node.name}`);
+      await fetchSnapshot(api);
+    } catch (err) {
+      pushToast("error", err instanceof Error ? err.message : "Command failed");
     }
   };
 
@@ -246,6 +360,17 @@ export default function FleetDashboardPage() {
 
   const nodes = snapshot?.nodes ?? [];
   const bans = snapshot?.bans ?? [];
+  const incidents = snapshot?.incidents ?? [];
+  const whitelist = snapshot?.whitelist ?? [];
+  const audit = snapshot?.audit ?? [];
+  const canWrite = (snapshot?.role ?? "admin") === "admin";
+  const hubVersion = snapshot?.hub_version || "v2.3.0";
+
+  const selectedNode =
+    selectedNodeName !== null
+      ? nodes.find((n) => n.name === selectedNodeName) ?? null
+      : null;
+
   const onlineCount = nodes.filter((n) => n.online).length;
   const xdpCount = nodes.filter(
     (n) => n.online && n.capture_mode.startsWith("xdp")
@@ -269,7 +394,19 @@ export default function FleetDashboardPage() {
   }[] = [
     { id: "overview", label: "Overview", icon: LayoutDashboard },
     { id: "nodes", label: "Fleet Nodes", icon: Server, badge: nodes.length },
+    {
+      id: "incidents",
+      label: "Incidents & Audit",
+      icon: ShieldAlert,
+      badge: incidents.length,
+    },
     { id: "bans", label: "Shared Banlist", icon: ShieldBan, badge: bans.length },
+    {
+      id: "whitelist",
+      label: "Fleet Whitelist",
+      icon: ShieldCheck,
+      badge: whitelist.length,
+    },
     { id: "connect", label: "Connect Node", icon: Terminal },
   ];
 
@@ -289,7 +426,7 @@ export default function FleetDashboardPage() {
               </span>
             </div>
             <div className="truncate font-mono text-[10px] text-ink-quaternary">
-              {snapshot?.hub_version || "v2.0.0"} · Control Plane
+              {hubVersion} · Control Plane
             </div>
           </div>
         </div>
@@ -327,7 +464,7 @@ export default function FleetDashboardPage() {
           })}
         </nav>
 
-        <div className="border-t border-hairline p-3 space-y-2.5">
+        <div className="space-y-2.5 border-t border-hairline p-3">
           <div className="rounded-lg border border-hairline bg-surface-2 p-2.5">
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-ink-tertiary">Sync cadence</span>
@@ -392,7 +529,7 @@ export default function FleetDashboardPage() {
             <div className="hidden items-center gap-2 text-xs md:flex">
               <span className="text-ink-quaternary">Fleet Hub</span>
               <span className="text-ink-quaternary">/</span>
-              <span className="font-medium capitalize text-ink">
+              <span className="font-medium text-ink">
                 {navItems.find((n) => n.id === view)?.label}
               </span>
             </div>
@@ -413,27 +550,50 @@ export default function FleetDashboardPage() {
               />
               {degraded ? "HUB UNREACHABLE" : "LIVE TELEMETRY"}
             </span>
+
+            {!canWrite && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-semantic-warning/30 bg-semantic-warning/10 px-2 py-0.5 font-mono text-[10px] font-medium text-semantic-warning">
+                <Eye className="h-3 w-3" />
+                READ-ONLY VIEWER
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowPalette(true)}
+              className="hidden items-center gap-2 rounded-lg border border-hairline-strong bg-surface-1 px-2.5 py-1.5 text-xs text-ink-tertiary transition-colors hover:border-hairline-tertiary hover:text-ink-secondary sm:inline-flex"
+            >
+              <Command className="h-3.5 w-3.5" />
+              <span>Command</span>
+              <kbd className="rounded border border-hairline bg-surface-2 px-1 font-mono text-[10px]">
+                Ctrl K
+              </kbd>
+            </button>
+
             <button
               type="button"
               onClick={() => api && void fetchSnapshot(api)}
               disabled={loading}
               className="inline-flex items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-hairline-tertiary hover:text-ink"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+              />
               <span className="hidden sm:inline">Refresh</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setShowQuickBan(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-primary-hover"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Fleet Ban
-            </button>
+            {canWrite && (
+              <button
+                type="button"
+                onClick={() => setShowQuickBan(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-primary-hover"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Fleet Ban
+              </button>
+            )}
           </div>
         </header>
 
@@ -485,8 +645,8 @@ export default function FleetDashboardPage() {
                 />
                 <KPICard
                   icon={ShieldBan}
-                  label="Shared Fleet Bans"
-                  value={String(bans.length)}
+                  label="Shared Bans / Incidents"
+                  value={`${bans.length} / ${incidents.length}`}
                   sub="Fail-open TTL synchronized"
                   accent="text-semantic-danger"
                 />
@@ -494,11 +654,20 @@ export default function FleetDashboardPage() {
 
               <TelemetryChart points={history} />
 
+              <GeoAnalytics
+                bans={bans}
+                incidents={incidents}
+                geoIPEnabled={Boolean(snapshot?.geoip_enabled)}
+              />
+
               <div className="grid gap-5 xl:grid-cols-12">
                 <div className="xl:col-span-7">
                   <NodesTable
                     nodes={nodes}
+                    hubVersion={hubVersion}
+                    canWrite={canWrite}
                     compact
+                    onSelectNode={(n) => setSelectedNodeName(n.name)}
                     onRequestCommand={(node, action) =>
                       setPendingCmd({ node, action })
                     }
@@ -508,8 +677,10 @@ export default function FleetDashboardPage() {
                   <BansPanel
                     bans={bans}
                     nowMs={nowMs}
+                    canWrite={canWrite}
                     compact
                     onAddBan={handleAddBan}
+                    onBulkAddBan={handleBulkAddBan}
                     onRemoveBan={handleRemoveBan}
                   />
                 </div>
@@ -520,26 +691,74 @@ export default function FleetDashboardPage() {
           {view === "nodes" && (
             <NodesTable
               nodes={nodes}
-              onRequestCommand={(node, action) => setPendingCmd({ node, action })}
+              hubVersion={hubVersion}
+              canWrite={canWrite}
+              onSelectNode={(n) => setSelectedNodeName(n.name)}
+              onRequestCommand={(node, action) =>
+                setPendingCmd({ node, action })
+              }
             />
+          )}
+
+          {view === "incidents" && (
+            <IncidentsPanel incidents={incidents} audit={audit} />
           )}
 
           {view === "bans" && (
             <BansPanel
               bans={bans}
               nowMs={nowMs}
+              canWrite={canWrite}
               onAddBan={handleAddBan}
+              onBulkAddBan={handleBulkAddBan}
               onRemoveBan={handleRemoveBan}
             />
           )}
 
+          {view === "whitelist" && (
+            <WhitelistPanel
+              entries={whitelist}
+              canWrite={canWrite}
+              onAdd={handleAddWhitelist}
+              onRemove={handleRemoveWhitelist}
+            />
+          )}
+
           {view === "connect" && (
-            <ConnectGuide hubOrigin={hubOrigin} sessionToken={token} />
+            <ConnectGuide
+              hubOrigin={hubOrigin}
+              sessionToken={canWrite ? token : ""}
+            />
           )}
         </main>
       </div>
 
-      {/* Modals */}
+      {/* Node Detail Slide-Over Drawer */}
+      {selectedNode && (
+        <NodeDrawer
+          node={selectedNode}
+          hubVersion={hubVersion}
+          history={nodeHistories[selectedNode.name] ?? []}
+          canWrite={canWrite}
+          onClose={() => setSelectedNodeName(null)}
+          onCommand={(node, action) => void handleNodeAction(node, action)}
+        />
+      )}
+
+      {/* Command Palette (Ctrl+K) */}
+      <CommandPalette
+        open={showPalette}
+        nodes={nodes}
+        canWrite={canWrite}
+        onClose={() => setShowPalette(false)}
+        onNavigate={(next) => setView(next)}
+        onSelectNode={(n) => setSelectedNodeName(n.name)}
+        onQuickBan={() => setShowQuickBan(true)}
+        onRefresh={() => api && void fetchSnapshot(api)}
+        onLock={() => lockSession()}
+      />
+
+      {/* Confirmation Modals */}
       {pendingCmd && (
         <NodeCommandModal
           node={pendingCmd.node}
@@ -549,7 +768,7 @@ export default function FleetDashboardPage() {
         />
       )}
 
-      {showQuickBan && (
+      {showQuickBan && canWrite && (
         <QuickBanModal
           onCancel={() => setShowQuickBan(false)}
           onSubmit={handleAddBan}

@@ -12,6 +12,7 @@ import (
 	"github.com/hybridmind1337/adarga/internal/defaults"
 	"github.com/hybridmind1337/adarga/internal/detect"
 	"github.com/hybridmind1337/adarga/internal/discovery"
+	"github.com/hybridmind1337/adarga/internal/fleet"
 	"github.com/hybridmind1337/adarga/internal/metrics"
 	"github.com/hybridmind1337/adarga/internal/notify"
 )
@@ -22,6 +23,8 @@ const (
 	dailyReportInterval    = 24 * time.Hour
 	maxBufferedSamplesTick = 256
 	discoveryDeltaBuffer   = 4
+	maxLocalRecentIncs     = 50
+	maxIncidentTopSources  = 5
 )
 
 // Run starts all concurrent Adarga subsystems under errgroup and blocks until
@@ -207,6 +210,7 @@ func (a *App) evaluateTick(ctx context.Context) {
 	a.learner.Observe("host:egress", metrics.MetricPPS, traffic.EgressPPS, now, underAttack)
 
 	if underAttack {
+		a.recordFleetIncidents(allFindings, now)
 		if _, err := a.coord.Handle(ctx, allFindings); err != nil {
 			a.log.WarnContext(ctx, "response coordinator error", "error", err)
 		}
@@ -214,6 +218,51 @@ func (a *App) evaluateTick(ctx context.Context) {
 	a.handleCloudflareEscalation(ctx, allFindings, now)
 
 	a.publishMetrics(ctx, traffic)
+}
+
+func (a *App) recordFleetIncidents(findings []detect.Finding, now time.Time) {
+	a.incMu.Lock()
+	defer a.incMu.Unlock()
+
+	nodeName := a.cfg.Fleet.NodeName
+	if nodeName == "" {
+		nodeName = a.host.Hostname
+	}
+	for i := range findings {
+		f := &findings[i]
+		a.incSeq++
+		topSrc := make([]string, 0, min(len(f.Sources), maxIncidentTopSources))
+		for j := 0; j < len(f.Sources) && j < maxIncidentTopSources; j++ {
+			topSrc = append(topSrc, f.Sources[j].String())
+		}
+		inc := fleet.SharedIncident{
+			ID:          fmt.Sprintf("%s-%d-%d", nodeName, now.Unix(), a.incSeq),
+			NodeName:    nodeName,
+			Detector:    f.Detector,
+			Category:    f.Category.String(),
+			Severity:    f.Severity.String(),
+			ServiceID:   f.ServiceID,
+			DstPort:     f.DstPort,
+			Observed:    f.Evidence.Observed,
+			Baseline:    f.Evidence.Baseline,
+			BaselineMAD: f.Evidence.BaselineMAD,
+			Threshold:   f.Evidence.Threshold,
+			Confidence:  f.Evidence.Confidence,
+			Summary:     f.Evidence.Summary,
+			TopSources:  topSrc,
+			StartedAt:   now,
+		}
+		if len(f.Sources) > 0 && a.intelEng != nil {
+			m := a.intelEng.Check(f.Sources[0])
+			inc.Country = m.Country
+			inc.ASN = m.ASN
+			inc.ASOrg = m.ASOrg
+		}
+		a.recentIncs = append([]fleet.SharedIncident{inc}, a.recentIncs...)
+		if len(a.recentIncs) > maxLocalRecentIncs {
+			a.recentIncs = a.recentIncs[:maxLocalRecentIncs]
+		}
+	}
 }
 
 func (a *App) handleCloudflareEscalation(ctx context.Context, findings []detect.Finding, now time.Time) {

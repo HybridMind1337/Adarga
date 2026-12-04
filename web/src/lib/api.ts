@@ -1,4 +1,9 @@
-import type { FleetSnapshot, SharedBan } from "./types";
+import type {
+  FleetSnapshot,
+  NodeCommandAction,
+  SharedBan,
+  WhitelistEntry,
+} from "./types";
 
 export class AuthError extends Error {
   constructor(message = "Invalid or expired Hub token") {
@@ -63,6 +68,22 @@ export class FleetAPI {
     });
   }
 
+  bulkAddBan(
+    prefixes: string[],
+    ttlSeconds: number,
+    reason: string
+  ): Promise<{ added: number; invalid?: string[] }> {
+    return this.request<{ added: number; invalid?: string[] }>(
+      "/api/v1/bans/bulk",
+      "POST",
+      {
+        prefixes,
+        ttl_seconds: ttlSeconds,
+        reason: reason.trim(),
+      }
+    );
+  }
+
   removeBan(prefix: string): Promise<{ removed: boolean; prefix: string }> {
     return this.request<{ removed: boolean; prefix: string }>(
       "/api/v1/bans/remove",
@@ -71,9 +92,24 @@ export class FleetAPI {
     );
   }
 
+  addWhitelist(prefix: string, reason: string): Promise<WhitelistEntry> {
+    return this.request<WhitelistEntry>("/api/v1/whitelist", "POST", {
+      prefix: prefix.trim(),
+      reason: reason.trim(),
+    });
+  }
+
+  removeWhitelist(prefix: string): Promise<{ removed: boolean; prefix: string }> {
+    return this.request<{ removed: boolean; prefix: string }>(
+      "/api/v1/whitelist/remove",
+      "POST",
+      { prefix }
+    );
+  }
+
   sendNodeCommand(
     nodeName: string,
-    action: "panic" | "resume"
+    action: NodeCommandAction
   ): Promise<{ queued: boolean; node: string }> {
     return this.request<{ queued: boolean; node: string }>(
       `/api/v1/nodes/${encodeURIComponent(nodeName)}/command`,

@@ -1,3 +1,13 @@
+export interface NodeService {
+  id: string;
+  port: number;
+  transport: string;
+  protocol: string;
+  process?: string;
+  container?: string;
+  confirmed: boolean;
+}
+
 export interface NodeHeartbeat {
   name: string;
   host_ip?: string;
@@ -10,8 +20,12 @@ export interface NodeHeartbeat {
   ingress_pps: number;
   ingress_bps: number;
   egress_pps: number;
+  dropped_pps?: number;
   active_bans: number;
+  active_xdp_filters?: number;
+  conntrack_utilization?: number;
   uptime_seconds: number;
+  services?: NodeService[];
   last_seen: string;
   online: boolean;
 }
@@ -21,15 +35,63 @@ export interface SharedBan {
   direction: string;
   reason: string;
   source_node: string;
+  country?: string;
+  asn?: number;
+  as_org?: string;
   created_at: string;
   expires_at: string;
 }
 
+export interface SharedIncident {
+  id: string;
+  node_name: string;
+  detector: string;
+  category: string;
+  severity: string;
+  service_id?: string;
+  dst_port?: number;
+  observed: number;
+  baseline: number;
+  baseline_mad: number;
+  threshold: number;
+  confidence: number;
+  summary: string;
+  top_sources?: string[];
+  country?: string;
+  asn?: number;
+  as_org?: string;
+  started_at: string;
+}
+
+export interface WhitelistEntry {
+  prefix: string;
+  reason: string;
+  added_by: string;
+  added_at: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  action: string;
+  target: string;
+  actor: string;
+  detail: string;
+  timestamp: string;
+}
+
+export type FleetRole = "admin" | "viewer";
+export type NodeCommandAction = "panic" | "resume" | "notify_test" | "update";
+
 export interface FleetSnapshot {
   hub_version: string;
+  role: FleetRole;
+  geoip_enabled: boolean;
   server_time: string;
   nodes: NodeHeartbeat[];
   bans: SharedBan[];
+  incidents: SharedIncident[];
+  whitelist: WhitelistEntry[];
+  audit: AuditEntry[];
 }
 
 export interface TelemetryPoint {
@@ -40,7 +102,13 @@ export interface TelemetryPoint {
   egressPps: number;
 }
 
-export type NavView = "overview" | "nodes" | "bans" | "connect";
+export type NavView =
+  | "overview"
+  | "nodes"
+  | "incidents"
+  | "bans"
+  | "whitelist"
+  | "connect";
 
 export function formatNumber(n: number): string {
   if (!Number.isFinite(n)) return "0";
@@ -55,7 +123,7 @@ export function bpsToMbps(bps: number): number {
 }
 
 export function formatMbps(mbps: number): string {
-  if (!Number.isFinite(mbps) || mbps <= 0) return "0.0";
+  if (!Number.isFinite(mbps) || mbps <= 0) return "0.0 Mbps";
   if (mbps >= 1000) return `${(mbps / 1000).toFixed(2)} Gbps`;
   return `${mbps.toFixed(1)} Mbps`;
 }
@@ -79,4 +147,24 @@ export function formatRemaining(expiresAt: string, nowMs: number): string {
   if (h > 0) return `${h}h ${m}m`;
   if (m > 0) return `${m}m ${s}s`;
   return `${s}s`;
+}
+
+export function downloadTextFile(filename: string, content: string, mime: string): void {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function csvEscape(val: unknown): string {
+  const s = String(val ?? "");
+  if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
 }

@@ -65,7 +65,16 @@ export function ConnectGuide({ hubOrigin, sessionToken }: ConnectGuideProps) {
     );
 
     const hubService = `sudo install -d -m 0700 /etc/adarga
-printf 'ADARGA_FLEET_TOKEN=%s\\n' ${shellQuote(effectiveToken)} | sudo tee /etc/adarga/hub.env >/dev/null
+cat <<'EOF' | sudo tee /etc/adarga/hub.env >/dev/null
+ADARGA_FLEET_TOKEN=${effectiveToken}
+# Optional read-only viewer token for teammates:
+# ADARGA_FLEET_VIEWER_TOKEN=<viewer-secret>
+# Optional Dead Man's Switch Discord webhook (alerts if any VPS goes OFFLINE):
+# ADARGA_HUB_DISCORD_URL=https://discord.com/api/webhooks/...
+# Optional MaxMind GeoLite2 MMDB paths:
+# ADARGA_GEOIP_ASN_PATH=/etc/adarga/GeoLite2-ASN.mmdb
+# ADARGA_GEOIP_COUNTRY_PATH=/etc/adarga/GeoLite2-Country.mmdb
+EOF
 sudo chmod 0600 /etc/adarga/hub.env
 sudo systemctl enable --now adarga-hub.service
 sudo systemctl status adarga-hub.service --no-pager`;

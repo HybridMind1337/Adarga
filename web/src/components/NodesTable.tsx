@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import {
+  ArrowUpCircle,
   Cpu,
   Flame,
   Play,
@@ -22,7 +23,10 @@ import {
 
 interface NodesTableProps {
   nodes: NodeHeartbeat[];
+  hubVersion: string;
+  canWrite: boolean;
   compact?: boolean;
+  onSelectNode: (node: NodeHeartbeat) => void;
   onRequestCommand: (node: NodeHeartbeat, action: "panic" | "resume") => void;
 }
 
@@ -30,7 +34,10 @@ type FilterMode = "all" | "online" | "panic" | "offline";
 
 export function NodesTable({
   nodes,
+  hubVersion,
+  canWrite,
   compact = false,
+  onSelectNode,
   onRequestCommand,
 }: NodesTableProps) {
   const [query, setQuery] = useState("");
@@ -107,38 +114,56 @@ export function NodesTable({
               <th className="px-4 py-2.5">Datapath</th>
               <th className="px-4 py-2.5">Firewall</th>
               <th className="px-4 py-2.5 text-right">Ingress</th>
-              <th className="px-4 py-2.5 text-right">Local Bans</th>
+              <th className="px-4 py-2.5 text-right">Bans</th>
               <th className="px-4 py-2.5 text-right">Uptime</th>
-              <th className="px-5 py-2.5 text-right">Control</th>
+              {canWrite && <th className="px-5 py-2.5 text-right">Control</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-hairline text-[13px]">
             {filtered.length === 0 ? (
               <tr>
                 <td
-                  colSpan={8}
+                  colSpan={canWrite ? 8 : 7}
                   className="px-5 py-12 text-center text-xs text-ink-tertiary"
                 >
-                  No VPS nodes match the current filter. Configure{" "}
+                  No VPS nodes match the current filter. Use{" "}
                   <code className="rounded bg-surface-3 px-1.5 py-0.5 font-mono text-ink-secondary">
-                    fleet.hub_url
+                    Connect Node
                   </code>{" "}
-                  on your Adarga agents to connect.
+                  to generate a 1-click join command.
                 </td>
               </tr>
             ) : (
               filtered.map((n) => {
                 const action = n.protection_disabled ? "resume" : "panic";
+                const hasUpdate =
+                  Boolean(hubVersion) &&
+                  Boolean(n.version) &&
+                  n.version !== "dev" &&
+                  hubVersion !== "dev" &&
+                  n.version.replace(/^v/, "") !== hubVersion.replace(/^v/, "");
                 return (
                   <tr
                     key={n.name}
-                    className="transition-colors hover:bg-surface-2/60"
+                    onClick={() => onSelectNode(n)}
+                    className="cursor-pointer transition-colors hover:bg-surface-2/70"
                   >
                     <td className="px-5 py-3.5">
                       <div className="flex flex-col">
-                        <span className="font-mono text-[13px] font-medium text-ink">
-                          {n.name}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-[13px] font-medium text-ink">
+                            {n.name}
+                          </span>
+                          {hasUpdate && (
+                            <span
+                              title={`Update available (${hubVersion})`}
+                              className="inline-flex items-center gap-0.5 rounded border border-primary/35 bg-primary/15 px-1.5 py-px font-mono text-[9px] text-primary-hover"
+                            >
+                              <ArrowUpCircle className="h-2.5 w-2.5" />
+                              UPD
+                            </span>
+                          )}
+                        </div>
                         <span className="font-mono text-[11px] text-ink-quaternary">
                           {n.host_ip || "unknown"} · {n.version || "dev"}
                         </span>
@@ -177,29 +202,34 @@ export function NodesTable({
                       {formatUptime(n.uptime_seconds)}
                     </td>
 
-                    <td className="px-5 py-3.5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onRequestCommand(n, action)}
-                        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                          action === "resume"
-                            ? "border-primary/40 bg-primary/15 text-primary-hover hover:bg-primary/25"
-                            : "border-semantic-danger/35 bg-semantic-danger/10 text-semantic-danger hover:bg-semantic-danger/20"
-                        }`}
+                    {canWrite && (
+                      <td
+                        className="px-5 py-3.5 text-right"
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        {action === "resume" ? (
-                          <>
-                            <Play className="h-3 w-3" />
-                            Resume
-                          </>
-                        ) : (
-                          <>
-                            <Flame className="h-3 w-3" />
-                            Panic
-                          </>
-                        )}
-                      </button>
-                    </td>
+                        <button
+                          type="button"
+                          onClick={() => onRequestCommand(n, action)}
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                            action === "resume"
+                              ? "border-primary/40 bg-primary/15 text-primary-hover hover:bg-primary/25"
+                              : "border-semantic-danger/35 bg-semantic-danger/10 text-semantic-danger hover:bg-semantic-danger/20"
+                          }`}
+                        >
+                          {action === "resume" ? (
+                            <>
+                              <Play className="h-3 w-3" />
+                              Resume
+                            </>
+                          ) : (
+                            <>
+                              <Flame className="h-3 w-3" />
+                              Panic
+                            </>
+                          )}
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 );
               })

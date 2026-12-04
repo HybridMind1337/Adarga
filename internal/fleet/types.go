@@ -1,6 +1,7 @@
 // Package fleet implements Adarga's optional Multi-VPS Fleet Hub server,
-// embedded zero-dependency SOC Web Dashboard, and agent synchronization client
-// for cross-node threat sharing and fleet-wide operator visibility.
+// embedded Next.js SOC Web Dashboard, and agent synchronization client
+// for cross-node threat sharing, fleet whitelist sync, dead man's switch
+// monitoring, and fleet-wide operator visibility.
 package fleet
 
 import (
@@ -17,42 +18,76 @@ const (
 	DefaultSyncInterval = 15 * time.Second
 	// DefaultNodeStaleAfter marks a node offline after missing heartbeats.
 	DefaultNodeStaleAfter = 45 * time.Second
+	// DefaultMonitorInterval is how often the Hub checks for newly offline nodes.
+	DefaultMonitorInterval = 10 * time.Second
 	// DefaultFleetBanTTL is the fallback TTL for operator-created fleet bans.
 	DefaultFleetBanTTL = 30 * time.Minute
 	// MaxFleetBans bounds active fleet-wide ban entries in memory and storage.
 	MaxFleetBans = 10000
 	// MaxFleetNodes bounds registered VPS nodes tracked by a single Hub.
 	MaxFleetNodes = 512
+	// MaxFleetIncidents bounds recent incidents retained in memory by the Hub.
+	MaxFleetIncidents = 200
+	// MaxFleetWhitelist bounds global fleet whitelist prefixes.
+	MaxFleetWhitelist = 2048
+	// MaxAuditEntries bounds persisted operator & health audit trail entries.
+	MaxAuditEntries = 250
+	// MaxBulkBanEntries caps prefixes accepted in a single bulk-ban API request.
+	MaxBulkBanEntries = 256
 	// MaxSyncBodyBytes limits HTTP JSON request payload sizes on the Hub API.
-	MaxSyncBodyBytes = 256 * 1024
+	MaxSyncBodyBytes = 512 * 1024
 	// MaxHubHeaderBytes limits HTTP header size on the Hub server.
 	MaxHubHeaderBytes = 64 * 1024
 	// HubIdleTimeout bounds idle HTTP keep-alive connections on the Hub.
 	HubIdleTimeout = 60 * time.Second
-	// FleetReasonPrefix tags locally applied fleet bans so nodes never echo them back.
+	// FleetReasonPrefix tags locally applied fleet bans/whitelist so nodes never echo them back.
 	FleetReasonPrefix = "fleet:"
+	// RoleAdmin grants full read/write fleet control plane permissions.
+	RoleAdmin = "admin"
+	// RoleViewer grants strictly read-only dashboard access.
+	RoleViewer = "viewer"
+
 	// MetaKeySharedBans is the bbolt meta key persisting active fleet bans.
 	MetaKeySharedBans = "fleet_shared_bans"
+	// MetaKeyWhitelist is the bbolt meta key persisting fleet-wide whitelist entries.
+	MetaKeyWhitelist = "fleet_whitelist"
+	// MetaKeyAuditLog is the bbolt meta key persisting operator & health audit events.
+	MetaKeyAuditLog = "fleet_audit_log"
 )
 
-// NodeHeartbeat reports live health, capture/firewall state, and traffic rates
-// for one Adarga VPS node connected to the Fleet Hub.
+// NodeService summarizes a discovered listening service or container on a VPS node.
+type NodeService struct {
+	ID        string `json:"id"`
+	Port      uint16 `json:"port"`
+	Transport string `json:"transport"`
+	Protocol  string `json:"protocol"`
+	Process   string `json:"process,omitempty"`
+	Container string `json:"container,omitempty"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+// NodeHeartbeat reports live health, capture/firewall state, discovered services,
+// and traffic rates for one Adarga VPS node connected to the Fleet Hub.
 type NodeHeartbeat struct {
-	Name               string    `json:"name"`
-	HostIP             string    `json:"host_ip,omitempty"`
-	Version            string    `json:"version"`
-	FirewallBackend    string    `json:"firewall_backend"`
-	CaptureMode        string    `json:"capture_mode"`
-	EgressMode         string    `json:"egress_mode"`
-	ObserveOnly        bool      `json:"observe_only"`
-	ProtectionDisabled bool      `json:"protection_disabled"`
-	IngressPPS         float64   `json:"ingress_pps"`
-	IngressBPS         float64   `json:"ingress_bps"`
-	EgressPPS          float64   `json:"egress_pps"`
-	ActiveBans         int       `json:"active_bans"`
-	UptimeSeconds      int64     `json:"uptime_seconds"`
-	LastSeen           time.Time `json:"last_seen"`
-	Online             bool      `json:"online"`
+	Name                 string        `json:"name"`
+	HostIP               string        `json:"host_ip,omitempty"`
+	Version              string        `json:"version"`
+	FirewallBackend      string        `json:"firewall_backend"`
+	CaptureMode          string        `json:"capture_mode"`
+	EgressMode           string        `json:"egress_mode"`
+	ObserveOnly          bool          `json:"observe_only"`
+	ProtectionDisabled   bool          `json:"protection_disabled"`
+	IngressPPS           float64       `json:"ingress_pps"`
+	IngressBPS           float64       `json:"ingress_bps"`
+	EgressPPS            float64       `json:"egress_pps"`
+	DroppedPPS           float64       `json:"dropped_pps"`
+	ActiveBans           int           `json:"active_bans"`
+	ActiveXDPFilters     int           `json:"active_xdp_filters"`
+	ConntrackUtilization float64       `json:"conntrack_utilization"`
+	UptimeSeconds        int64         `json:"uptime_seconds"`
+	Services             []NodeService `json:"services,omitempty"`
+	LastSeen             time.Time     `json:"last_seen"`
+	Online               bool          `json:"online"`
 }
 
 // SharedBan represents a TTL-bounded IP/prefix ban synchronized across the fleet.
@@ -62,36 +97,88 @@ type SharedBan struct {
 	Direction  protocol.Direction `json:"direction"`
 	Reason     string             `json:"reason"`
 	SourceNode string             `json:"source_node"`
+	Country    string             `json:"country,omitempty"`
+	ASN        uint32             `json:"asn,omitempty"`
+	ASOrg      string             `json:"as_org,omitempty"`
 	CreatedAt  time.Time          `json:"created_at"`
 	ExpiresAt  time.Time          `json:"expires_at"`
+}
+
+// SharedIncident carries an explainable attack/mitigation record from a VPS node
+// into the central Fleet SOC Incident Timeline.
+type SharedIncident struct {
+	ID          string    `json:"id"`
+	NodeName    string    `json:"node_name"`
+	Detector    string    `json:"detector"`
+	Category    string    `json:"category"`
+	Severity    string    `json:"severity"`
+	ServiceID   string    `json:"service_id,omitempty"`
+	DstPort     uint16    `json:"dst_port,omitempty"`
+	Observed    float64   `json:"observed"`
+	Baseline    float64   `json:"baseline"`
+	BaselineMAD float64   `json:"baseline_mad"`
+	Threshold   float64   `json:"threshold"`
+	Confidence  float64   `json:"confidence"`
+	Summary     string    `json:"summary"`
+	TopSources  []string  `json:"top_sources,omitempty"`
+	Country     string    `json:"country,omitempty"`
+	ASN         uint32    `json:"asn,omitempty"`
+	ASOrg       string    `json:"as_org,omitempty"`
+	StartedAt   time.Time `json:"started_at"`
+}
+
+// WhitelistEntry represents a fleet-wide protected IP/CIDR synchronized to all VPS nodes
+// (each node merges it alongside its own immutable local admin SSH and loopback entries).
+type WhitelistEntry struct {
+	Prefix  netip.Prefix `json:"prefix"`
+	Reason  string       `json:"reason"`
+	AddedBy string       `json:"added_by"`
+	AddedAt time.Time    `json:"added_at"`
+}
+
+// AuditEntry records an operator action or Hub Dead Man's Switch state transition.
+type AuditEntry struct {
+	ID        string    `json:"id"`
+	Action    string    `json:"action"`
+	Target    string    `json:"target"`
+	Actor     string    `json:"actor"`
+	Detail    string    `json:"detail"`
+	Timestamp time.Time `json:"timestamp"`
 }
 
 // NodeCommand represents an operator-initiated remote control action delivered
 // to a specific node on its next heartbeat sync.
 type NodeCommand struct {
-	Action   string    `json:"action"` // "panic" or "resume"
+	Action   string    `json:"action"` // "panic", "resume", "notify_test", "update"
 	IssuedAt time.Time `json:"issued_at"`
 	IssuedBy string    `json:"issued_by,omitempty"`
 }
 
 // SyncRequest is posted by each Adarga agent to the Fleet Hub on every sync tick.
 type SyncRequest struct {
-	Node      NodeHeartbeat `json:"node"`
-	LocalBans []SharedBan   `json:"local_bans,omitempty"`
+	Node            NodeHeartbeat    `json:"node"`
+	LocalBans       []SharedBan      `json:"local_bans,omitempty"`
+	RecentIncidents []SharedIncident `json:"recent_incidents,omitempty"`
 }
 
-// SyncResponse is returned by the Fleet Hub with active fleet bans and any
-// pending operator command for the requesting node.
+// SyncResponse is returned by the Fleet Hub with active fleet bans, fleet whitelist,
+// and any pending operator command for the requesting node.
 type SyncResponse struct {
-	Bans       []SharedBan  `json:"bans"`
-	Command    *NodeCommand `json:"command,omitempty"`
-	ServerTime time.Time    `json:"server_time"`
+	Bans       []SharedBan      `json:"bans"`
+	Whitelist  []WhitelistEntry `json:"whitelist,omitempty"`
+	Command    *NodeCommand     `json:"command,omitempty"`
+	ServerTime time.Time        `json:"server_time"`
 }
 
 // Snapshot is the live read model served to the embedded SOC Web Dashboard.
 type Snapshot struct {
-	HubVersion string          `json:"hub_version"`
-	ServerTime time.Time       `json:"server_time"`
-	Nodes      []NodeHeartbeat `json:"nodes"`
-	Bans       []SharedBan     `json:"bans"`
+	HubVersion   string           `json:"hub_version"`
+	Role         string           `json:"role"`
+	GeoIPEnabled bool             `json:"geoip_enabled"`
+	ServerTime   time.Time        `json:"server_time"`
+	Nodes        []NodeHeartbeat  `json:"nodes"`
+	Bans         []SharedBan      `json:"bans"`
+	Incidents    []SharedIncident `json:"incidents"`
+	Whitelist    []WhitelistEntry `json:"whitelist"`
+	Audit        []AuditEntry     `json:"audit"`
 }

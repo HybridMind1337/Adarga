@@ -2,7 +2,6 @@ package fleet
 
 import (
 	"context"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -20,7 +19,10 @@ import (
 	"time"
 
 	"github.com/hybridmind1337/adarga/internal/defaults"
+	"github.com/hybridmind1337/adarga/internal/intel"
 	"github.com/hybridmind1337/adarga/internal/kit/clock"
+	"github.com/hybridmind1337/adarga/internal/notify"
+	"github.com/hybridmind1337/adarga/internal/notify/discord"
 	"github.com/hybridmind1337/adarga/internal/protocol"
 	"github.com/hybridmind1337/adarga/internal/store"
 )
@@ -31,32 +33,51 @@ var dashboardFS embed.FS
 // ErrMissingToken is returned when starting a Fleet Hub without an auth token.
 var ErrMissingToken = errors.New("fleet: hub auth token must not be empty")
 
+const hubReadHeaderTimeout = 10 * time.Second
+
 // HubOptions configures the Multi-VPS Fleet Hub server.
 type HubOptions struct {
-	ListenAddr string
-	Token      string
-	Version    string
-	StaleAfter time.Duration
-	Store      *store.Store
-	Clock      clock.Clock
-	Logger     *slog.Logger
+	ListenAddr        string
+	Token             string
+	ViewerToken       string
+	Version           string
+	StaleAfter        time.Duration
+	MonitorInterval   time.Duration
+	DiscordWebhookURL string
+	Notifier          notify.Notifier
+	GeoIPASNPath      string
+	GeoIPCountryPath  string
+	Store             *store.Store
+	Clock             clock.Clock
+	Logger            *slog.Logger
 }
 
-// Hub coordinates heartbeats, shared TTL-bounded bans, remote panic/resume
-// commands, and the embedded SOC Web Dashboard across multiple Adarga VPS nodes.
+// Hub coordinates heartbeats, shared TTL-bounded bans, fleet whitelist,
+// incident aggregation, Dead Man's Switch alerting, remote commands,
+// and the embedded SOC Web Dashboard across multiple Adarga VPS nodes.
 type Hub struct {
-	listenAddr string
-	token      string
-	version    string
-	staleAfter time.Duration
-	st         *store.Store
-	clk        clock.Clock
-	log        *slog.Logger
+	listenAddr      string
+	token           string
+	viewerToken     string
+	version         string
+	staleAfter      time.Duration
+	monitorInterval time.Duration
+	st              *store.Store
+	clk             clock.Clock
+	log             *slog.Logger
+	notifier        notify.Notifier
+	asnDB           *intel.MMDBReader
+	countryDB       *intel.MMDBReader
 
-	mu       sync.Mutex
-	nodes    map[string]NodeHeartbeat
-	bans     map[netip.Prefix]SharedBan
-	commands map[string]NodeCommand
+	mu             sync.Mutex
+	nodes          map[string]NodeHeartbeat
+	bans           map[netip.Prefix]SharedBan
+	whitelist      map[netip.Prefix]WhitelistEntry
+	incidents      map[string]SharedIncident
+	commands       map[string]NodeCommand
+	offlineAlerted map[string]bool
+	audit          []AuditEntry
+	auditSeq       uint64
 }
 
 // NewHub constructs a Fleet Hub instance. Token is mandatory to prevent
@@ -66,6 +87,14 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 	if token == "" {
 		return nil, ErrMissingToken
 	}
+	h := initBaseHub(token, opts)
+	h.initHubIntegrations(ctx, opts)
+	h.loadPersistedBans(ctx)
+	h.loadPersistedWhitelistAndAudit(ctx)
+	return h, nil
+}
+
+func initBaseHub(token string, opts HubOptions) *Hub {
 	addr := opts.ListenAddr
 	if addr == "" {
 		addr = DefaultHubListenAddr
@@ -73,6 +102,10 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 	stale := opts.StaleAfter
 	if stale <= 0 {
 		stale = DefaultNodeStaleAfter
+	}
+	monInterval := opts.MonitorInterval
+	if monInterval <= 0 {
+		monInterval = DefaultMonitorInterval
 	}
 	clk := opts.Clock
 	if clk == nil {
@@ -83,20 +116,52 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 		logger = slog.Default()
 	}
 
-	h := &Hub{
-		listenAddr: addr,
-		token:      token,
-		version:    opts.Version,
-		staleAfter: stale,
-		st:         opts.Store,
-		clk:        clk,
-		log:        logger,
-		nodes:      make(map[string]NodeHeartbeat),
-		bans:       make(map[netip.Prefix]SharedBan),
-		commands:   make(map[string]NodeCommand),
+	return &Hub{
+		listenAddr:      addr,
+		token:           token,
+		viewerToken:     strings.TrimSpace(opts.ViewerToken),
+		version:         opts.Version,
+		staleAfter:      stale,
+		monitorInterval: monInterval,
+		st:              opts.Store,
+		clk:             clk,
+		log:             logger,
+		nodes:           make(map[string]NodeHeartbeat),
+		bans:            make(map[netip.Prefix]SharedBan),
+		whitelist:       make(map[netip.Prefix]WhitelistEntry),
+		incidents:       make(map[string]SharedIncident),
+		commands:        make(map[string]NodeCommand),
+		offlineAlerted:  make(map[string]bool),
 	}
-	h.loadPersistedBans(ctx)
-	return h, nil
+}
+
+func (h *Hub) initHubIntegrations(ctx context.Context, opts HubOptions) {
+	if opts.Notifier != nil {
+		h.notifier = opts.Notifier
+	} else if wh := strings.TrimSpace(opts.DiscordWebhookURL); wh != "" {
+		h.notifier = discord.New(discord.Config{
+			CriticalURL: wh,
+			WarningURL:  wh,
+			InfoURL:     wh,
+			Hostname:    "adarga-fleet-hub",
+			Version:     h.version,
+			Clock:       h.clk,
+		})
+	}
+	if p := strings.TrimSpace(opts.GeoIPASNPath); p != "" {
+		if db, err := intel.OpenMMDB(p); err == nil {
+			h.asnDB = db
+		} else {
+			h.log.WarnContext(ctx, "failed to load Hub GeoIP ASN MMDB", "path", p, "error", err)
+		}
+	}
+	if p := strings.TrimSpace(opts.GeoIPCountryPath); p != "" {
+		if db, err := intel.OpenMMDB(p); err == nil {
+			h.countryDB = db
+		} else {
+			h.log.WarnContext(ctx, "failed to load Hub GeoIP Country MMDB", "path", p, "error", err)
+		}
+	}
 }
 
 // Handler returns the HTTP handler mux for embedding or testing.
@@ -104,17 +169,19 @@ func (h *Hub) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", h.dashboardHandler())
 	mux.HandleFunc("GET /healthz", h.handleHealth)
-	mux.HandleFunc("POST /api/v1/sync", h.withAuth(h.handleSync))
-	mux.HandleFunc("GET /api/v1/snapshot", h.withAuth(h.handleSnapshot))
-	mux.HandleFunc("POST /api/v1/bans", h.withAuth(h.handleAddBan))
-	mux.HandleFunc("POST /api/v1/bans/remove", h.withAuth(h.handleRemoveBan))
-	mux.HandleFunc("POST /api/v1/nodes/{name}/command", h.withAuth(h.handleNodeCommand))
+	mux.HandleFunc("POST /api/v1/sync", h.withAdminAuth(h.handleSync))
+	mux.HandleFunc("GET /api/v1/snapshot", h.withReadAuth(h.handleSnapshot))
+	mux.HandleFunc("POST /api/v1/bans", h.withAdminAuth(h.handleAddBan))
+	mux.HandleFunc("POST /api/v1/bans/bulk", h.withAdminAuth(h.handleBulkAddBan))
+	mux.HandleFunc("POST /api/v1/bans/remove", h.withAdminAuth(h.handleRemoveBan))
+	mux.HandleFunc("POST /api/v1/whitelist", h.withAdminAuth(h.handleAddWhitelist))
+	mux.HandleFunc("POST /api/v1/whitelist/remove", h.withAdminAuth(h.handleRemoveWhitelist))
+	mux.HandleFunc("POST /api/v1/nodes/{name}/command", h.withAdminAuth(h.handleNodeCommand))
 	return mux
 }
 
-const hubReadHeaderTimeout = 10 * time.Second
-
-// ListenAndServe binds the Hub HTTP server and blocks until ctx is cancelled.
+// ListenAndServe binds the Hub HTTP server and runs the Dead Man's Switch monitor
+// until ctx is cancelled.
 func (h *Hub) ListenAndServe(ctx context.Context) error {
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", h.listenAddr)
 	if err != nil {
@@ -127,6 +194,7 @@ func (h *Hub) ListenAndServe(ctx context.Context) error {
 		MaxHeaderBytes:    MaxHubHeaderBytes,
 	}
 
+	go h.runHealthMonitor(ctx)
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaults.ShutdownGracePeriod)
@@ -141,17 +209,6 @@ func (h *Hub) ListenAndServe(ctx context.Context) error {
 		return fmt.Errorf("serve fleet hub: %w", serveErr)
 	}
 	return nil
-}
-
-func (h *Hub) withAuth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		provided := extractBearerToken(r)
-		if subtle.ConstantTimeCompare([]byte(provided), []byte(h.token)) != 1 {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
-		}
-		next(w, r)
-	}
 }
 
 func extractBearerToken(r *http.Request) string {
@@ -184,7 +241,6 @@ func (h *Hub) dashboardHandler() http.Handler {
 			fileSrv.ServeHTTP(w, r)
 			return
 		}
-		// Serve exported root index.html for client-side routes.
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/"
 		fileSrv.ServeHTTP(w, r2)
@@ -209,6 +265,16 @@ func (h *Hub) handleSync(w http.ResponseWriter, r *http.Request) {
 
 	now := h.clk.Now().UTC()
 	h.mu.Lock()
+	recovered, resp := h.ingestSyncLocked(r.Context(), &req, nodeName, now)
+	h.mu.Unlock()
+
+	if recovered {
+		h.emitNodeHealthAlert(r.Context(), nodeName, true, now)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Hub) ingestSyncLocked(ctx context.Context, req *SyncRequest, nodeName string, now time.Time) (recovered bool, resp SyncResponse) {
 	h.purgeExpiredLocked(now)
 
 	req.Node.Name = nodeName
@@ -217,15 +283,29 @@ func (h *Hub) handleSync(w http.ResponseWriter, r *http.Request) {
 	if len(h.nodes) < MaxFleetNodes || h.hasNodeLocked(nodeName) {
 		h.nodes[nodeName] = req.Node
 	}
+	if h.offlineAlerted[nodeName] {
+		delete(h.offlineAlerted, nodeName)
+		recovered = true
+		h.recordAuditLocked(ctx, "node_recovered", nodeName, "dead-mans-switch", "node resumed heartbeat telemetry", now)
+	}
 
 	changed := false
-	for _, b := range req.LocalBans {
+	for i := range req.LocalBans {
+		b := req.LocalBans[i]
+		h.enrichBan(&b)
 		if h.upsertBanLocked(b, nodeName, now) {
 			changed = true
 		}
 	}
+	for i := range req.RecentIncidents {
+		inc := req.RecentIncidents[i]
+		if inc.NodeName == "" {
+			inc.NodeName = nodeName
+		}
+		h.upsertIncidentLocked(inc)
+	}
 	if changed {
-		h.persistBansLocked(r.Context())
+		h.persistBansLocked(ctx)
 	}
 
 	var cmd *NodeCommand
@@ -234,17 +314,15 @@ func (h *Hub) handleSync(w http.ResponseWriter, r *http.Request) {
 		cmd = &c
 		delete(h.commands, nodeName)
 	}
-	bans := h.sortedBansLocked()
-	h.mu.Unlock()
-
-	writeJSON(w, http.StatusOK, SyncResponse{
-		Bans:       bans,
+	return recovered, SyncResponse{
+		Bans:       h.sortedBansLocked(),
+		Whitelist:  h.sortedWhitelistLocked(),
 		Command:    cmd,
 		ServerTime: now,
-	})
+	}
 }
 
-func (h *Hub) handleSnapshot(w http.ResponseWriter, _ *http.Request) {
+func (h *Hub) handleSnapshot(w http.ResponseWriter, _ *http.Request, role string) {
 	now := h.clk.Now().UTC()
 	h.mu.Lock()
 	h.purgeExpiredLocked(now)
@@ -256,13 +334,21 @@ func (h *Hub) handleSnapshot(w http.ResponseWriter, _ *http.Request) {
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
 	bans := h.sortedBansLocked()
+	incidents := h.sortedIncidentsLocked()
+	wl := h.sortedWhitelistLocked()
+	audit := h.copyAuditLocked()
 	h.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, Snapshot{
-		HubVersion: h.version,
-		ServerTime: now,
-		Nodes:      nodes,
-		Bans:       bans,
+		HubVersion:   h.version,
+		Role:         role,
+		GeoIPEnabled: h.asnDB != nil || h.countryDB != nil,
+		ServerTime:   now,
+		Nodes:        nodes,
+		Bans:         bans,
+		Incidents:    incidents,
+		Whitelist:    wl,
+		Audit:        audit,
 	})
 }
 
@@ -281,13 +367,7 @@ func (h *Hub) handleAddBan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	ttl := time.Duration(body.TTLSeconds) * time.Second
-	if ttl <= 0 {
-		ttl = DefaultFleetBanTTL
-	}
-	if ttl > defaults.MaxRuleTTL {
-		ttl = defaults.MaxRuleTTL
-	}
+	ttl := clampBanTTL(body.TTLSeconds)
 	reason := strings.TrimSpace(body.Reason)
 	if reason == "" {
 		reason = "operator fleet ban"
@@ -302,10 +382,12 @@ func (h *Hub) handleAddBan(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:  now,
 		ExpiresAt:  now.Add(ttl),
 	}
+	h.enrichBan(&ban)
 
 	h.mu.Lock()
 	h.purgeExpiredLocked(now)
 	h.upsertBanLocked(ban, "hub-operator", now)
+	h.recordAuditLocked(r.Context(), "fleet_ban", prefix.String(), "hub-operator", fmt.Sprintf("ttl=%s reason=%s", ttl, reason), now)
 	h.persistBansLocked(r.Context())
 	h.mu.Unlock()
 
@@ -313,28 +395,15 @@ func (h *Hub) handleAddBan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) handleRemoveBan(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Prefix string `json:"prefix"`
-	}
-	if err := decodeJSONBody(r.Body, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	prefix, err := parseAddrOrPrefix(body.Prefix)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-
-	h.mu.Lock()
-	_, existed := h.bans[prefix]
-	delete(h.bans, prefix)
-	if existed {
-		h.persistBansLocked(r.Context())
-	}
-	h.mu.Unlock()
-
-	writeJSON(w, http.StatusOK, map[string]any{"removed": existed, "prefix": prefix.String()})
+	h.handleRemovePrefix(w, r, func(ctx context.Context, pfx netip.Prefix, now time.Time) bool {
+		_, existed := h.bans[pfx]
+		delete(h.bans, pfx)
+		if existed {
+			h.recordAuditLocked(ctx, "fleet_unban", pfx.String(), "hub-operator", "removed from shared fleet banlist", now)
+			h.persistBansLocked(ctx)
+		}
+		return existed
+	})
 }
 
 func (h *Hub) handleNodeCommand(w http.ResponseWriter, r *http.Request) {
@@ -346,18 +415,20 @@ func (h *Hub) handleNodeCommand(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if body.Action != "panic" && body.Action != "resume" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be panic or resume"})
+	if !isValidNodeAction(body.Action) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be panic, resume, notify_test, or update"})
 		return
 	}
 
+	now := h.clk.Now().UTC()
 	cmd := NodeCommand{
 		Action:   body.Action,
-		IssuedAt: h.clk.Now().UTC(),
+		IssuedAt: now,
 		IssuedBy: "hub-operator",
 	}
 	h.mu.Lock()
 	h.commands[name] = cmd
+	h.recordAuditLocked(r.Context(), "node_"+body.Action, name, "hub-operator", fmt.Sprintf("queued %s command for %s", body.Action, name), now)
 	h.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{"queued": true, "node": name, "command": cmd})
@@ -370,6 +441,10 @@ func (h *Hub) hasNodeLocked(name string) bool {
 
 func (h *Hub) upsertBanLocked(b SharedBan, fallbackSource string, now time.Time) bool {
 	if !b.Prefix.IsValid() || !b.ExpiresAt.After(now) {
+		return false
+	}
+	pfx := b.Prefix.Masked()
+	if _, whitelisted := h.whitelist[pfx]; whitelisted {
 		return false
 	}
 	maxExp := now.Add(defaults.MaxRuleTTL)
@@ -385,7 +460,7 @@ func (h *Hub) upsertBanLocked(b SharedBan, fallbackSource string, now time.Time)
 	if b.CreatedAt.IsZero() {
 		b.CreatedAt = now
 	}
-	b.Prefix = b.Prefix.Masked()
+	b.Prefix = pfx
 
 	existing, exists := h.bans[b.Prefix]
 	if !exists && len(h.bans) >= MaxFleetBans {
@@ -399,8 +474,8 @@ func (h *Hub) upsertBanLocked(b SharedBan, fallbackSource string, now time.Time)
 }
 
 func (h *Hub) purgeExpiredLocked(now time.Time) {
-	for pfx, b := range h.bans {
-		if !b.ExpiresAt.After(now) {
+	for pfx := range h.bans {
+		if !h.bans[pfx].ExpiresAt.After(now) {
 			delete(h.bans, pfx)
 		}
 	}
@@ -408,8 +483,8 @@ func (h *Hub) purgeExpiredLocked(now time.Time) {
 
 func (h *Hub) sortedBansLocked() []SharedBan {
 	out := make([]SharedBan, 0, len(h.bans))
-	for _, b := range h.bans {
-		out = append(out, b)
+	for pfx := range h.bans {
+		out = append(out, h.bans[pfx])
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ExpiresAt.After(out[j].ExpiresAt) })
 	return out
@@ -424,8 +499,8 @@ func (h *Hub) loadPersistedBans(ctx context.Context) {
 		return
 	}
 	now := h.clk.Now().UTC()
-	for _, b := range saved {
-		h.upsertBanLocked(b, b.SourceNode, now)
+	for i := range saved {
+		h.upsertBanLocked(saved[i], saved[i].SourceNode, now)
 	}
 }
 
