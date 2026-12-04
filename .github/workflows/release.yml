@@ -87,7 +87,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends minisign jq
 
       - name: Run GoReleaser (binaries, .tar.gz, .deb, .rpm, .apk, SBOMs, checksums)
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: "~> v2"
@@ -149,7 +149,7 @@ jobs:
           gh release upload "${RELEASE_TAG}" "${UPLOAD_FILES[@]}" --clobber
 
       - name: Attest SLSA Build Provenance for all release artifacts
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/*.tar.gz
