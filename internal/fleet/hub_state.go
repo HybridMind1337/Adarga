@@ -265,7 +265,8 @@ func (h *Hub) emitNodeHealthAlert(ctx context.Context, nodeName string, recovere
 		)
 	}
 	if err := h.notifier.Send(ctx, ev); err != nil {
-		h.log.WarnContext(ctx, "hub discord health alert failed", "node", nodeName, "error", err)
+		safeNode := strings.ReplaceAll(strings.ReplaceAll(nodeName, "\n", ""), "\r", "")
+		h.log.WarnContext(ctx, "hub discord health alert failed", "node", safeNode, "error", err)
 	}
 }
 

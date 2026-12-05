@@ -257,7 +257,7 @@ func (h *Hub) handleSync(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	nodeName := strings.TrimSpace(req.Node.Name)
+	nodeName := sanitizeLogField(req.Node.Name)
 	if nodeName == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "node.name is required"})
 		return
@@ -407,7 +407,7 @@ func (h *Hub) handleRemoveBan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) handleNodeCommand(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimSpace(r.PathValue("name"))
+	name := sanitizeLogField(r.PathValue("name"))
 	var body struct {
 		Action string `json:"action"`
 	}
@@ -531,6 +531,12 @@ func parseAddrOrPrefix(raw string) (netip.Prefix, error) {
 		return netip.Prefix{}, fmt.Errorf("invalid IP or CIDR %q", s)
 	}
 	return netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen()), nil
+}
+
+func sanitizeLogField(s string) string {
+	s = strings.ReplaceAll(s, "\n", "")
+	s = strings.ReplaceAll(s, "\r", "")
+	return strings.TrimSpace(s)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
