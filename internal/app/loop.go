@@ -90,6 +90,7 @@ func (a *App) runDiscoveryWatch(ctx context.Context) error {
 				a.inv = delta.Snapshot
 				a.invMu.Unlock()
 				a.guard.SetSSHPorts(extractSSHPorts(delta.Snapshot))
+				a.guard.SetGamePorts(discovery.SummarizeWorkloads(delta.Snapshot).ProtectedGamePorts())
 				a.intelEng.SetLocalSubnets(delta.Snapshot.Network.LocalSubnets)
 				if err := a.wl.SeedFromInventory(ctx, delta.Snapshot); err != nil {
 					a.log.WarnContext(ctx, "failed to refresh whitelist from inventory delta", "error", err)

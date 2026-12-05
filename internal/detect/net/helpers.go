@@ -111,30 +111,6 @@ func topSourcesFor(
 	return sources, spoofed
 }
 
-// isGameUDPPort reports whether dstPort belongs to a discovered game UDP server
-// (GoldSrc, Source, FiveM, RakNet) or standard Valve HLDS/SRCDS port ranges.
-func isGameUDPPort(inv discovery.Inventory, dstPort uint16) bool {
-	const (
-		valvePortMin = 27000
-		valvePortMax = 27200
-		fiveMPortMin = 30100
-		fiveMPortMax = 30200
-		rakNetMin    = 19132
-		rakNetMax    = 19133
-	)
-	for i := range inv.Services {
-		svc := &inv.Services[i]
-		if svc.Transport == protocol.TransportUDP && svc.Port == dstPort {
-			if svc.Protocol == protocol.ProtocolGoldSrc || svc.Protocol == protocol.ProtocolSource {
-				return true
-			}
-		}
-	}
-	return (dstPort >= valvePortMin && dstPort <= valvePortMax) ||
-		(dstPort >= fiveMPortMin && dstPort <= fiveMPortMax) ||
-		(dstPort >= rakNetMin && dstPort <= rakNetMax)
-}
-
 // isLocalSelfIP excludes loopback and Adarga's own host interface IPs so active
 // discovery probes never trigger self-inflicted port-scan or anomaly alerts.
 func isLocalSelfIP(ip netip.Addr, inv discovery.Inventory) bool {

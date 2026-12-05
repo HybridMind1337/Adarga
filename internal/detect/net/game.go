@@ -39,16 +39,20 @@ func (d *GameQueryDetector) Evaluate(_ context.Context, snap detect.Snapshot) ([
 	checkedUDPPorts := make(map[uint16]struct{})
 	for _, svc := range snap.Inventory.Services {
 		switch svc.Protocol {
-		case protocol.ProtocolGoldSrc, protocol.ProtocolSource:
+		case protocol.ProtocolGoldSrc, protocol.ProtocolSource, protocol.ProtocolCS2:
 			checkedUDPPorts[svc.Port] = struct{}{}
 			if f, ok := d.evalValveService(snap, portRates, svc.Port, svc.Protocol); ok {
 				findings = append(findings, f)
 			}
 		case protocol.ProtocolMinecraft:
-			if f, ok := d.evalMinecraftService(snap, portRates, svc.Port); ok {
-				findings = append(findings, f)
+			if svc.Transport == protocol.TransportTCP {
+				if f, ok := d.evalMinecraftService(snap, portRates, svc.Port); ok {
+					findings = append(findings, f)
+				}
 			}
-		case protocol.ProtocolUnknown, protocol.ProtocolHTTP, protocol.ProtocolHTTPS, protocol.ProtocolSSH, protocol.ProtocolSMTP:
+		case protocol.ProtocolUnknown, protocol.ProtocolHTTP, protocol.ProtocolHTTPS,
+			protocol.ProtocolSSH, protocol.ProtocolSMTP, protocol.ProtocolRust,
+			protocol.ProtocolWoW, protocol.ProtocolFiveM, protocol.ProtocolGameGeneric:
 			continue
 		}
 	}
@@ -193,12 +197,12 @@ func (d *GameQueryDetector) evalMinecraftService(
 	port uint16,
 ) (detect.Finding, bool) {
 	pr, ok := rates[metrics.PortKey{DstPort: port, Transport: protocol.TransportTCP, Direction: protocol.DirectionIngress}]
-	if !ok || pr.SYNPPS < defaults.MinGameQueryFloorPPS {
+	if !ok || pr.SYNPPS < defaults.MinSYNFloodGameFloorPPS {
 		return detect.Finding{}, false
 	}
 
 	svcID := fmt.Sprintf("tcp:%d", port)
-	chk := evalBaselineThreshold(snap, svcID, metrics.MetricGameQueryPPS, pr.SYNPPS, defaults.MinGameQueryFloorPPS)
+	chk := evalBaselineThreshold(snap, svcID, metrics.MetricGameQueryPPS, pr.SYNPPS, defaults.MinSYNFloodGameFloorPPS)
 	if !chk.triggered {
 		return detect.Finding{}, false
 	}

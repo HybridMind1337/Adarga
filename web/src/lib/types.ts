@@ -8,6 +8,14 @@ export interface NodeService {
   confirmed: boolean;
 }
 
+export interface NodeWorkload {
+  game_servers: number;
+  by_protocol?: Record<string, number>;
+  volumetric_floor_pps: number;
+  egress_floor_pps: number;
+  protected_ports: number;
+}
+
 export interface NodeHeartbeat {
   name: string;
   host_ip?: string;
@@ -26,6 +34,7 @@ export interface NodeHeartbeat {
   conntrack_utilization?: number;
   uptime_seconds: number;
   services?: NodeService[];
+  workload?: NodeWorkload;
   last_seen: string;
   online: boolean;
 }

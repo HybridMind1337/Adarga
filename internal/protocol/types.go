@@ -25,7 +25,30 @@ const (
 	ProtocolSSH
 	// ProtocolSMTP is Simple Mail Transfer Protocol (monitored for outbound spam detection).
 	ProtocolSMTP
+	// ProtocolCS2 is Counter-Strike 2 (Source 2 engine).
+	ProtocolCS2
+	// ProtocolRust is Rust Dedicated Server (RakNet / Steam query).
+	ProtocolRust
+	// ProtocolWoW is World of Warcraft private server (AzerothCore / TrinityCore / MaNGOS).
+	ProtocolWoW
+	// ProtocolFiveM is FiveM / RedM (CitizenFX) server.
+	ProtocolFiveM
+	// ProtocolGameGeneric is any other discovered game server or Pterodactyl container.
+	ProtocolGameGeneric
 )
+
+// IsGame reports whether id represents a latency-sensitive multiplayer game server protocol.
+func (id ID) IsGame() bool {
+	switch id {
+	case ProtocolGoldSrc, ProtocolSource, ProtocolMinecraft,
+		ProtocolCS2, ProtocolRust, ProtocolWoW, ProtocolFiveM, ProtocolGameGeneric:
+		return true
+	case ProtocolUnknown, ProtocolHTTP, ProtocolHTTPS, ProtocolSSH, ProtocolSMTP:
+		return false
+	default:
+		return false
+	}
+}
 
 // String returns the canonical lowercase identifier for the protocol.
 func (id ID) String() string {
@@ -46,6 +69,16 @@ func (id ID) String() string {
 		return "ssh"
 	case ProtocolSMTP:
 		return "smtp"
+	case ProtocolCS2:
+		return "cs2"
+	case ProtocolRust:
+		return "rust"
+	case ProtocolWoW:
+		return "wow"
+	case ProtocolFiveM:
+		return "fivem"
+	case ProtocolGameGeneric:
+		return "game"
 	default:
 		return fmt.Sprintf("protocol(%d)", uint8(id))
 	}
@@ -75,6 +108,16 @@ func (id *ID) UnmarshalText(text []byte) error {
 		*id = ProtocolSSH
 	case "smtp":
 		*id = ProtocolSMTP
+	case "cs2":
+		*id = ProtocolCS2
+	case "rust":
+		*id = ProtocolRust
+	case "wow":
+		*id = ProtocolWoW
+	case "fivem":
+		*id = ProtocolFiveM
+	case "game":
+		*id = ProtocolGameGeneric
 	default:
 		return fmt.Errorf("unknown protocol %q", string(text))
 	}

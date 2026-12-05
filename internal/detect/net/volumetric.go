@@ -27,14 +27,15 @@ func (d *VolumetricDetector) Category() detect.Category { return detect.Category
 
 func (d *VolumetricDetector) Evaluate(_ context.Context, snap detect.Snapshot) ([]detect.Finding, error) {
 	var findings []detect.Finding
+	profile := discovery.SummarizeWorkloads(snap.Inventory)
 
 	if f, ok := d.checkOverCapacity(snap); ok {
 		findings = append(findings, f)
 	}
-	if f, ok := d.checkIngressVolumetric(snap); ok {
+	if f, ok := d.checkIngressVolumetric(snap, profile.VolumetricFloorPPS); ok {
 		findings = append(findings, f)
 	}
-	if f, ok := d.checkEgressAbuse(snap); ok {
+	if f, ok := d.checkEgressAbuse(snap, profile.EgressFloorPPS); ok {
 		findings = append(findings, f)
 	}
 	return findings, nil
@@ -69,8 +70,8 @@ func (d *VolumetricDetector) checkOverCapacity(snap detect.Snapshot) (detect.Fin
 	}, true
 }
 
-func (d *VolumetricDetector) checkIngressVolumetric(snap detect.Snapshot) (detect.Finding, bool) {
-	chk := evalBaselineThreshold(snap, "host", metrics.MetricPPS, snap.Traffic.IngressPPS, defaults.MinVolumetricFloorPPS)
+func (d *VolumetricDetector) checkIngressVolumetric(snap detect.Snapshot, floorPPS float64) (detect.Finding, bool) {
+	chk := evalBaselineThreshold(snap, "host", metrics.MetricPPS, snap.Traffic.IngressPPS, floorPPS)
 	if !chk.triggered {
 		return detect.Finding{}, false
 	}
@@ -96,8 +97,8 @@ func (d *VolumetricDetector) checkIngressVolumetric(snap detect.Snapshot) (detec
 	}, true
 }
 
-func (d *VolumetricDetector) checkEgressAbuse(snap detect.Snapshot) (detect.Finding, bool) {
-	chk := evalBaselineThreshold(snap, "host:egress", metrics.MetricPPS, snap.Traffic.EgressPPS, defaults.MinEgressAbuseFloorPPS)
+func (d *VolumetricDetector) checkEgressAbuse(snap detect.Snapshot, floorPPS float64) (detect.Finding, bool) {
+	chk := evalBaselineThreshold(snap, "host:egress", metrics.MetricPPS, snap.Traffic.EgressPPS, floorPPS)
 	if !chk.triggered {
 		return detect.Finding{}, false
 	}

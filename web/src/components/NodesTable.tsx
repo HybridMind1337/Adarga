@@ -166,6 +166,9 @@ export function NodesTable({
                         </div>
                         <span className="font-mono text-[11px] text-ink-quaternary">
                           {n.host_ip || "unknown"} · {n.version || "dev"}
+                          {n.workload && n.workload.game_servers > 0
+                            ? ` · ${n.workload.game_servers} game`
+                            : ""}
                         </span>
                       </div>
                     </td>

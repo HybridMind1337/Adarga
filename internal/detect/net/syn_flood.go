@@ -6,6 +6,7 @@ import (
 
 	"github.com/hybridmind1337/adarga/internal/defaults"
 	"github.com/hybridmind1337/adarga/internal/detect"
+	"github.com/hybridmind1337/adarga/internal/discovery"
 	"github.com/hybridmind1337/adarga/internal/metrics"
 	"github.com/hybridmind1337/adarga/internal/protocol"
 )
@@ -26,21 +27,28 @@ func (d *SYNFloodDetector) Category() detect.Category { return detect.CategorySY
 
 func (d *SYNFloodDetector) Evaluate(_ context.Context, snap detect.Snapshot) ([]detect.Finding, error) {
 	var findings []detect.Finding
+	profile := discovery.SummarizeWorkloads(snap.Inventory)
 
 	for _, pr := range snap.Traffic.Ports {
 		if pr.Key.Direction != protocol.DirectionIngress || pr.Key.Transport != protocol.TransportTCP {
 			continue
 		}
-		if pr.SYNPPS < defaults.MinSYNFloodFloorPPS {
+		floor := defaults.MinSYNFloodFloorPPS
+		minRatio := defaults.SYNFloodMinSYNAckRatio
+		if profile.IsGameTCPPort(pr.Key.DstPort) {
+			floor = defaults.MinSYNFloodGameFloorPPS
+			minRatio = defaults.SYNFloodGameMinSYNAckRatio
+		}
+		if pr.SYNPPS < floor {
 			continue
 		}
 		synAckRatio := pr.SYNPPS / (pr.ACKPPS + 1.0)
-		if synAckRatio < defaults.SYNFloodMinSYNAckRatio {
+		if synAckRatio < minRatio {
 			continue
 		}
 
 		svcID := fmt.Sprintf("tcp:%d", pr.Key.DstPort)
-		chk := evalBaselineThreshold(snap, svcID, metrics.MetricSYNPPS, pr.SYNPPS, defaults.MinSYNFloodFloorPPS)
+		chk := evalBaselineThreshold(snap, svcID, metrics.MetricSYNPPS, pr.SYNPPS, floor)
 		if !chk.triggered {
 			continue
 		}

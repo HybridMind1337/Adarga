@@ -6,6 +6,7 @@ import (
 
 	"github.com/hybridmind1337/adarga/internal/defaults"
 	"github.com/hybridmind1337/adarga/internal/detect"
+	"github.com/hybridmind1337/adarga/internal/discovery"
 	"github.com/hybridmind1337/adarga/internal/metrics"
 	"github.com/hybridmind1337/adarga/internal/protocol"
 )
@@ -35,17 +36,18 @@ func (d *UDPFloodDetector) Category() detect.Category { return detect.CategoryUD
 
 func (d *UDPFloodDetector) Evaluate(_ context.Context, snap detect.Snapshot) ([]detect.Finding, error) {
 	var findings []detect.Finding
+	profile := discovery.SummarizeWorkloads(snap.Inventory)
 
 	for _, pr := range snap.Traffic.Ports {
 		if pr.Key.Direction != protocol.DirectionIngress || pr.Key.Transport != protocol.TransportUDP {
 			continue
 		}
 		svcID := fmt.Sprintf("udp:%d", pr.Key.DstPort)
-		gamePort := isGameUDPPort(snap.Inventory, pr.Key.DstPort)
+		gamePort := profile.IsGameUDPPort(pr.Key.DstPort)
 		amplified := hasAmplificationReflectors(snap, pr.Key.DstPort)
-		floor := defaults.MinUDPFloodFloorPPS
-		if gamePort && !amplified {
-			floor = defaults.MinUDPGamePortFloodFloorPPS
+		floor := profile.UDPPortFloor(pr.Key.DstPort)
+		if amplified {
+			floor = defaults.MinUDPFloodFloorPPS
 		}
 		chk := evalBaselineThreshold(snap, svcID, metrics.MetricUDPPPS, pr.PPS, floor)
 		if !chk.triggered {

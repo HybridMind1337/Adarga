@@ -35,6 +35,7 @@ type ClientOptions struct {
 	StatusFn         func(context.Context) api.StatusSnapshot
 	MetricsFn        func() api.MetricsSnapshot
 	ServicesFn       func() []NodeService
+	WorkloadFn       func() *NodeWorkload
 	IncidentsFn      func() []SharedIncident
 	ApplyWhitelistFn func(context.Context, []WhitelistEntry) error
 	NotifyTestFn     func(context.Context) error
@@ -59,6 +60,7 @@ type Client struct {
 	statusFn         func(context.Context) api.StatusSnapshot
 	metricsFn        func() api.MetricsSnapshot
 	servicesFn       func() []NodeService
+	workloadFn       func() *NodeWorkload
 	incidentsFn      func() []SharedIncident
 	applyWhitelistFn func(context.Context, []WhitelistEntry) error
 	notifyTestFn     func(context.Context) error
@@ -106,6 +108,7 @@ func NewClient(opts ClientOptions) *Client {
 		statusFn:         opts.StatusFn,
 		metricsFn:        opts.MetricsFn,
 		servicesFn:       opts.ServicesFn,
+		workloadFn:       opts.WorkloadFn,
 		incidentsFn:      opts.IncidentsFn,
 		applyWhitelistFn: opts.ApplyWhitelistFn,
 		notifyTestFn:     opts.NotifyTestFn,
@@ -215,6 +218,9 @@ func (c *Client) buildSyncRequest(ctx context.Context, now time.Time) SyncReques
 	}
 	if c.servicesFn != nil {
 		hb.Services = c.servicesFn()
+	}
+	if c.workloadFn != nil {
+		hb.Workload = c.workloadFn()
 	}
 
 	var localBans []SharedBan

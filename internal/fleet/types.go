@@ -66,8 +66,18 @@ type NodeService struct {
 	Confirmed bool   `json:"confirmed"`
 }
 
+// NodeWorkload reports how many game servers Adarga auto-discovered on a VPS
+// and the dynamically scaled ingress/egress PPS protection floors derived from them.
+type NodeWorkload struct {
+	GameServers        int            `json:"game_servers"`
+	ByProtocol         map[string]int `json:"by_protocol,omitempty"`
+	VolumetricFloorPPS float64        `json:"volumetric_floor_pps"`
+	EgressFloorPPS     float64        `json:"egress_floor_pps"`
+	ProtectedPorts     int            `json:"protected_ports"`
+}
+
 // NodeHeartbeat reports live health, capture/firewall state, discovered services,
-// and traffic rates for one Adarga VPS node connected to the Fleet Hub.
+// auto-scaled workload floors, and traffic rates for one Adarga VPS node.
 type NodeHeartbeat struct {
 	Name                 string        `json:"name"`
 	HostIP               string        `json:"host_ip,omitempty"`
@@ -86,6 +96,7 @@ type NodeHeartbeat struct {
 	ConntrackUtilization float64       `json:"conntrack_utilization"`
 	UptimeSeconds        int64         `json:"uptime_seconds"`
 	Services             []NodeService `json:"services,omitempty"`
+	Workload             *NodeWorkload `json:"workload,omitempty"`
 	LastSeen             time.Time     `json:"last_seen"`
 	Online               bool          `json:"online"`
 }

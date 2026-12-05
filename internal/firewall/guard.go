@@ -24,6 +24,7 @@ type Guard struct {
 
 	mu             sync.RWMutex
 	sshPorts       map[uint16]struct{}
+	gamePorts      map[uint16]struct{}
 	observeOnly    bool
 	startupWarning string
 }
@@ -38,9 +39,25 @@ func NewGuard(backend Backend, wl *whitelist.List, sshPorts []uint16) *Guard {
 	}
 
 	return &Guard{
-		backend:  backend,
-		wl:       wl,
-		sshPorts: ports,
+		backend:   backend,
+		wl:        wl,
+		sshPorts:  ports,
+		gamePorts: make(map[uint16]struct{}),
+	}
+}
+
+// SetGamePorts updates the set of actively discovered multiplayer game server
+// ports (TCP and UDP: CS 1.6, CS2, Rust, Minecraft, WoW, FiveM, Pterodactyl)
+// that must never receive blind port-wide rate-limit or drop rules.
+func (g *Guard) SetGamePorts(ports []uint16) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	clear(g.gamePorts)
+	for _, p := range ports {
+		if p > 0 {
+			g.gamePorts[p] = struct{}{}
+		}
 	}
 }
 
@@ -146,7 +163,10 @@ func (g *Guard) Validate(rule Rule) error {
 	if err := g.validateWhitelist(rule); err != nil {
 		return err
 	}
-	return g.validateSSHLockout(rule)
+	if err := g.validateSSHLockout(rule); err != nil {
+		return err
+	}
+	return g.validateGamePortSafety(rule)
 }
 
 // Apply validates rule against all safety invariants and forwards it to the backend.
@@ -297,6 +317,22 @@ func (g *Guard) validateSSHLockout(rule Rule) error {
 		return fmt.Errorf("%w: synproxy forbidden on SSH port %d", ErrSSHLockoutRisk, rule.DstPort)
 	}
 
+	return nil
+}
+
+func (g *Guard) validateGamePortSafety(rule Rule) error {
+	if rule.DstPort == 0 || rule.Prefix.IsValid() {
+		return nil
+	}
+	g.mu.RLock()
+	_, isGamePort := g.gamePorts[rule.DstPort]
+	g.mu.RUnlock()
+	if !isGamePort {
+		return nil
+	}
+	if rule.Action == ActionRateLimit || rule.Action == ActionDrop {
+		return fmt.Errorf("%w: port-wide %s forbidden on protected game port %d", ErrBroadRuleForbidden, rule.Action, rule.DstPort)
+	}
 	return nil
 }
 

@@ -269,6 +269,84 @@ func TestCS16Full32PlayerServerNeverTriggersFalsePositiveOrKicksPlayers(t *testi
 	}
 }
 
+func TestTenMixedGameServersAutoScaleZeroFalsePositives(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+
+	services := []discovery.ServiceInfo{
+		{ID: "udp:27015", Port: 27015, Transport: protocol.TransportUDP, Process: "hlds_linux", PID: 101},
+		{ID: "udp:27016", Port: 27016, Transport: protocol.TransportUDP, Process: "hlds_linux", PID: 102},
+		{ID: "udp:27017", Port: 27017, Transport: protocol.TransportUDP, Process: "rehlds", PID: 103},
+		{ID: "udp:27020", Port: 27020, Transport: protocol.TransportUDP, Process: "cs2", PID: 104},
+		{ID: "udp:27021", Port: 27021, Transport: protocol.TransportUDP, Process: "cs2", PID: 105},
+		{ID: "udp:28015", Port: 28015, Transport: protocol.TransportUDP, Process: "RustDedicated", PID: 106},
+		{ID: "tcp:28016", Port: 28016, Transport: protocol.TransportTCP, Process: "RustDedicated", PID: 106},
+		{ID: "udp:28025", Port: 28025, Transport: protocol.TransportUDP, Process: "RustDedicated", PID: 107},
+		{ID: "tcp:25565", Port: 25565, Transport: protocol.TransportTCP, Process: "java", PID: 108},
+		{ID: "tcp:25566", Port: 25566, Transport: protocol.TransportTCP, Process: "java", PID: 109},
+		{ID: "tcp:3724", Port: 3724, Transport: protocol.TransportTCP, Process: "authserver", PID: 110},
+		{ID: "tcp:8085", Port: 8085, Transport: protocol.TransportTCP, Process: "worldserver", PID: 110},
+	}
+	discovery.EnrichGameWorkloads(services, nil)
+
+	inv := discovery.Inventory{
+		Services: services,
+		Network: discovery.NetworkInfo{
+			PrimaryInterface: "eth0",
+			Interfaces:       []discovery.InterfaceInfo{{Name: "eth0", SpeedMbps: 10000, IsPublic: true}},
+		},
+	}
+	prof := discovery.SummarizeWorkloads(inv)
+	if prof.TotalGameServers != 10 {
+		t.Fatalf("SummarizeWorkloads TotalGameServers = %d, want 10 (byProto=%v)", prof.TotalGameServers, prof.ByProtocol)
+	}
+	if prof.VolumetricFloorPPS < 90000 || prof.EgressFloorPPS < 90000 {
+		t.Fatalf("expected auto-scaled floors >= 90000 pps for 10 game servers, got in=%.0f out=%.0f", prof.VolumetricFloorPPS, prof.EgressFloorPPS)
+	}
+	if !prof.IsGameTCPPort(25565) || !prof.IsGameTCPPort(8085) || !prof.IsGameUDPPort(28015) || !prof.IsGameUDPPort(27020) {
+		t.Fatalf("expected MC/WoW TCP and Rust/CS2 UDP ports to be protected: tcp=%v udp=%v", prof.GameTCPPorts, prof.GameUDPPorts)
+	}
+
+	// Simulate heavy legitimate traffic across all 10 full servers: 55,000 PPS each way,
+	// 18,000 PPS on Rust, 6,000 PPS on CS2, and 600 SYN/s mass player reconnect on MC/WoW.
+	snap := detect.Snapshot{
+		At:        now,
+		Inventory: inv,
+		Traffic: metrics.Snapshot{
+			IngressPPS: 55000,
+			IngressBPS: 250_000_000,
+			EgressPPS:  55000,
+			EgressBPS:  400_000_000,
+			Ports: []metrics.PortRate{
+				{Key: metrics.PortKey{DstPort: 27015, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress}, PPS: 3500},
+				{Key: metrics.PortKey{DstPort: 27020, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress}, PPS: 6000},
+				{Key: metrics.PortKey{DstPort: 28015, Transport: protocol.TransportUDP, Direction: protocol.DirectionIngress}, PPS: 18000},
+				{Key: metrics.PortKey{DstPort: 25565, Transport: protocol.TransportTCP, Direction: protocol.DirectionIngress}, PPS: 4000, SYNPPS: 600, ACKPPS: 400},
+				{Key: metrics.PortKey{DstPort: 8085, Transport: protocol.TransportTCP, Direction: protocol.DirectionIngress}, PPS: 3500, SYNPPS: 500, ACKPPS: 350},
+			},
+		},
+	}
+
+	for _, det := range []detect.Detector{
+		detnet.NewVolumetricDetector(),
+		detnet.NewUDPFloodDetector(),
+		detnet.NewICMPFloodDetector(),
+		detnet.NewSYNFloodDetector(),
+		detnet.NewGameQueryDetector(),
+		detnet.NewPortScanDetector(),
+	} {
+		findings, err := det.Evaluate(ctx, snap)
+		if err != nil {
+			t.Fatalf("%s Evaluate error: %v", det.Name(), err)
+		}
+		if len(findings) != 0 {
+			t.Fatalf("10-SERVER MIXED GAME HOST FALSE POSITIVE from %s: %+v", det.Name(), findings)
+		}
+	}
+}
+
 func TestConntrackAndPortScanWithSelfProbeExclusion(t *testing.T) {
 	t.Parallel()
 

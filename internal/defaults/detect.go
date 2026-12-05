@@ -27,8 +27,17 @@ const (
 	// baseline deviation and high SYN/ACK imbalance to declare a SYN flood.
 	MinSYNFloodFloorPPS = 300.0
 
+	// MinSYNFloodGameFloorPPS is the elevated TCP SYN/sec floor for discovered
+	// TCP game servers (Minecraft Java, World of Warcraft Auth/World, Pterodactyl)
+	// so mass player reconnects after map/server restarts never trigger false SYN bans.
+	MinSYNFloodGameFloorPPS = 1000.0
+
 	// SYNFloodMinSYNAckRatio flags TCP SYN floods when SYNs exceed ACKs by >= 3x.
 	SYNFloodMinSYNAckRatio = 3.0
+
+	// SYNFloodGameMinSYNAckRatio requires a stronger 5x SYN/ACK imbalance on TCP
+	// game ports because legitimate reconnect waves complete handshakes quickly.
+	SYNFloodGameMinSYNAckRatio = 5.0
 
 	// MinUDPFloodFloorPPS is the minimum per-port UDP packets/sec required alongside
 	// baseline deviation to declare a UDP flood on non-game ports.

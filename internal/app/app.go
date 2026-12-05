@@ -183,6 +183,7 @@ func (a *App) initProtectionPipeline(ctx context.Context, opts Options) error {
 		a.fwBackend = selectFirewallBackend(ctx, a.log)
 	}
 	a.guard = firewall.NewGuard(a.fwBackend, a.wl, extractSSHPorts(a.inv))
+	a.guard.SetGamePorts(discovery.SummarizeWorkloads(a.inv).ProtectedGamePorts())
 	if opts.Config.ObserveOnly || a.fwBackend == nil {
 		a.guard.SetObserveOnly(true)
 	}
@@ -299,6 +300,7 @@ func (a *App) initOptionalIntegrations(opts Options) {
 		StatusFn:         a.Status,
 		MetricsFn:        a.metricsS.Snapshot,
 		ServicesFn:       a.fleetServicesSnapshot,
+		WorkloadFn:       a.fleetWorkloadSnapshot,
 		IncidentsFn:      a.fleetIncidentsSnapshot,
 		ApplyWhitelistFn: a.applyFleetWhitelist,
 		NotifyTestFn:     a.triggerFleetNotifyTest,
@@ -328,6 +330,21 @@ func (a *App) fleetServicesSnapshot() []fleet.NodeService {
 		})
 	}
 	return out
+}
+
+func (a *App) fleetWorkloadSnapshot() *fleet.NodeWorkload {
+	a.invMu.RLock()
+	inv := a.inv
+	a.invMu.RUnlock()
+
+	prof := discovery.SummarizeWorkloads(inv)
+	return &fleet.NodeWorkload{
+		GameServers:        prof.TotalGameServers,
+		ByProtocol:         prof.ByProtocol,
+		VolumetricFloorPPS: prof.VolumetricFloorPPS,
+		EgressFloorPPS:     prof.EgressFloorPPS,
+		ProtectedPorts:     len(prof.ProtectedGamePorts()),
+	}
 }
 
 func (a *App) fleetIncidentsSnapshot() []fleet.SharedIncident {

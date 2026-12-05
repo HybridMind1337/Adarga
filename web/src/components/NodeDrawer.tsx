@@ -183,6 +183,57 @@ export function NodeDrawer({
             </div>
           </div>
 
+          {/* Auto-Scaled Game Workload Profile */}
+          {node.workload && (
+            <div className="rounded-lg border border-hairline bg-surface-2 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
+                  <ShieldCheck className="h-3.5 w-3.5 text-semantic-success" />
+                  Auto-Scaled Workload Protection
+                </span>
+                <span className="rounded-full border border-hairline-strong bg-surface-3 px-2 py-0.5 font-mono text-[10px] text-ink-secondary tabular-nums">
+                  {node.workload.game_servers} game server
+                  {node.workload.game_servers === 1 ? "" : "s"}
+                </span>
+              </div>
+
+              {node.workload.by_protocol &&
+                Object.keys(node.workload.by_protocol).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.entries(node.workload.by_protocol)
+                      .sort(([a], [b]) => a.localeCompare(b))
+                      .map(([proto, count]) => (
+                        <span
+                          key={proto}
+                          className="rounded border border-primary/30 bg-primary/10 px-2 py-0.5 font-mono text-[11px] text-primary-hover"
+                        >
+                          {proto} ×{count}
+                        </span>
+                      ))}
+                  </div>
+                )}
+
+              <div className="grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
+                <div className="rounded border border-hairline bg-surface-1 px-2.5 py-1.5">
+                  <div className="text-[10px] text-ink-quaternary">INGRESS FLOOR</div>
+                  <div className="text-ink">
+                    {formatNumber(node.workload.volumetric_floor_pps)} pps
+                  </div>
+                </div>
+                <div className="rounded border border-hairline bg-surface-1 px-2.5 py-1.5">
+                  <div className="text-[10px] text-ink-quaternary">EGRESS FLOOR</div>
+                  <div className="text-ink">
+                    {formatNumber(node.workload.egress_floor_pps)} pps
+                  </div>
+                </div>
+                <div className="rounded border border-hairline bg-surface-1 px-2.5 py-1.5">
+                  <div className="text-[10px] text-ink-quaternary">SAFE PORTS</div>
+                  <div className="text-ink">{node.workload.protected_ports}</div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Per-node Live Sparkline */}
           <div className="rounded-lg border border-hairline bg-surface-2 p-4">
             <div className="mb-2 flex items-center justify-between">

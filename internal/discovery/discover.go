@@ -112,6 +112,7 @@ func (a *Agent) Snapshot(ctx context.Context) (Inventory, error) {
 	a.probeMu.Lock()
 	services := detectServices(ctx, a.procRoot, a.probes, a.probeCache)
 	services = mergeContainerHostBindings(ctx, services, containers, a.probes, a.probeCache)
+	EnrichGameWorkloads(services, containers)
 	pruneProbeCache(a.probeCache, services)
 	a.probeMu.Unlock()
 

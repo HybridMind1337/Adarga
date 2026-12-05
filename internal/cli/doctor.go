@@ -39,12 +39,13 @@ func newDoctorCmd(out io.Writer) *cobra.Command {
 				return err
 			}
 
-			const coreDoctorChecks = 4
+			const coreDoctorChecks = 5
 			platformChecks := platformDoctorChecks()
 			checks := make([]doctorCheck, 0, len(platformChecks)+coreDoctorChecks)
 			checks = append(checks,
 				checkFirewallReady(inv),
 				checkXDPReady(inv),
+				checkWorkloadsScaled(inv),
 				checkConfigPerms(cfgPath),
 				checkAdminWhitelist(cmd, cfg.StorePath),
 			)
@@ -96,6 +97,23 @@ func checkXDPReady(inv discovery.Inventory) doctorCheck {
 		Status: "WARN",
 		Detail: fmt.Sprintf("kernel=%s virt=%s (AF_PACKET fallback)", inv.System.KernelRelease, inv.System.Virtualization),
 		Hint:   "Use Linux kernel >= 5.8 on KVM/bare-metal for line-rate XDP mitigation",
+	}
+}
+
+func checkWorkloadsScaled(inv discovery.Inventory) doctorCheck {
+	prof := discovery.SummarizeWorkloads(inv)
+	if prof.TotalGameServers == 0 {
+		return doctorCheck{
+			Name:   "workloads/auto-scale",
+			Status: "OK",
+			Detail: fmt.Sprintf("0 game servers (volumetric_floor=%.0f pps, egress_floor=%.0f pps)", prof.VolumetricFloorPPS, prof.EgressFloorPPS),
+		}
+	}
+	return doctorCheck{
+		Name:   "workloads/auto-scale",
+		Status: "OK",
+		Detail: fmt.Sprintf("%d game server(s) detected (auto-scaled floors: ingress=%.0f pps, egress=%.0f pps, protected_ports=%d)",
+			prof.TotalGameServers, prof.VolumetricFloorPPS, prof.EgressFloorPPS, len(prof.ProtectedGamePorts())),
 	}
 }
 

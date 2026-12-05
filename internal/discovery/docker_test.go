@@ -99,7 +99,7 @@ func TestDockerClientNegotiatesVersionListsPterodactylAndStreamsEvents(t *testin
 	if !containers[0].Pterodactyl || containers[0].Name != "mc-survival" || len(containers[0].Ports) != 1 || containers[0].Ports[0].HostPort != 25565 {
 		t.Fatalf("unexpected pterodactyl container: %+v", containers[0])
 	}
-	if containers[1].GameHint != protocol.ProtocolSource || containers[1].Ports[0].Transport != protocol.TransportUDP {
+	if containers[1].GameHint != protocol.ProtocolCS2 || containers[1].Ports[0].Transport != protocol.TransportUDP {
 		t.Fatalf("unexpected cs2 container: %+v", containers[1])
 	}
 

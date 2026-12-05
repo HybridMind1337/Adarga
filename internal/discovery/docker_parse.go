@@ -85,12 +85,22 @@ func isPterodactylContainer(labels map[string]string, image, name string) bool {
 func inferGameHint(image, name string, labels map[string]string) protocol.ID {
 	combined := strings.ToLower(image + " " + name + " " + labels["Service"])
 	switch {
-	case strings.Contains(combined, "hlds"), strings.Contains(combined, "goldsrc"), strings.Contains(combined, "cs16"):
+	case strings.Contains(combined, "hlds"), strings.Contains(combined, "goldsrc"), strings.Contains(combined, "cs16"), strings.Contains(combined, "rehlds"):
 		return protocol.ProtocolGoldSrc
-	case strings.Contains(combined, "srcds"), strings.Contains(combined, "cs2"), strings.Contains(combined, "source"), strings.Contains(combined, "tf2"), strings.Contains(combined, "gmod"):
+	case strings.Contains(combined, "cs2"), strings.Contains(combined, "counter-strike-2"):
+		return protocol.ProtocolCS2
+	case strings.Contains(combined, "rust"):
+		return protocol.ProtocolRust
+	case strings.Contains(combined, "azerothcore"), strings.Contains(combined, "trinitycore"), strings.Contains(combined, "cmangos"), strings.Contains(combined, "mangos"), strings.Contains(combined, "worldserver"), strings.Contains(combined, "wow"):
+		return protocol.ProtocolWoW
+	case strings.Contains(combined, "fivem"), strings.Contains(combined, "fxserver"), strings.Contains(combined, "redm"), strings.Contains(combined, "txadmin"):
+		return protocol.ProtocolFiveM
+	case strings.Contains(combined, "srcds"), strings.Contains(combined, "source"), strings.Contains(combined, "tf2"), strings.Contains(combined, "gmod"):
 		return protocol.ProtocolSource
-	case strings.Contains(combined, "minecraft"), strings.Contains(combined, "paper"), strings.Contains(combined, "spigot"), strings.Contains(combined, "purpur"), strings.Contains(combined, "itzg"):
+	case strings.Contains(combined, "minecraft"), strings.Contains(combined, "paper"), strings.Contains(combined, "spigot"), strings.Contains(combined, "purpur"), strings.Contains(combined, "velocity"), strings.Contains(combined, "bungee"), strings.Contains(combined, "bedrock"), strings.Contains(combined, "geyser"), strings.Contains(combined, "itzg"):
 		return protocol.ProtocolMinecraft
+	case strings.Contains(combined, "valheim"), strings.Contains(combined, "palworld"), strings.Contains(combined, "terraria"), strings.Contains(combined, "dayz"), strings.Contains(combined, "ark"), strings.Contains(combined, "pterodactyl"), strings.Contains(combined, "yolks"):
+		return protocol.ProtocolGameGeneric
 	default:
 		return protocol.ProtocolUnknown
 	}
