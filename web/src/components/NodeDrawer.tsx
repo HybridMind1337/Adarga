@@ -7,6 +7,7 @@ import {
   Bell,
   Box,
   Cpu,
+  Download,
   Eye,
   Flame,
   Gauge,
@@ -365,6 +366,15 @@ export function NodeDrawer({
                 >
                   <ArrowUpCircle className="h-3.5 w-3.5" />
                   Update
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onCommand(node, "upload_pcap")}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-3 px-3 py-2 text-xs font-medium text-ink-secondary transition-colors hover:text-ink sm:col-span-3"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Fetch Latest Forensic PCAP
                 </button>
               </div>
             </div>

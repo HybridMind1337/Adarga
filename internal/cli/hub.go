@@ -22,7 +22,12 @@ type hubCLIFlags struct {
 	listenAddr     string
 	token          string
 	viewerToken    string
+	operators      string
 	discordWebhook string
+	telegramToken  string
+	telegramChatID string
+	webhookURL     string
+	webhookSecret  string
 	geoIPASN       string
 	geoIPCountry   string
 	dbPath         string
@@ -46,7 +51,12 @@ func newHubCmd(out io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&f.listenAddr, "listen", fleet.DefaultHubListenAddr, "HTTP listen address for Fleet Hub API and SOC Web Dashboard")
 	cmd.Flags().StringVar(&f.token, "token", "", "shared admin Bearer token (or set ADARGA_FLEET_TOKEN)")
 	cmd.Flags().StringVar(&f.viewerToken, "viewer-token", "", "optional read-only dashboard viewer token (or set ADARGA_FLEET_VIEWER_TOKEN)")
+	cmd.Flags().StringVar(&f.operators, "operators", "", "optional comma-separated named operator tokens name:secret (or set ADARGA_FLEET_OPERATORS)")
 	cmd.Flags().StringVar(&f.discordWebhook, "discord-webhook", "", "optional Discord webhook URL for Hub Dead Man's Switch offline alerts (or set ADARGA_HUB_DISCORD_URL)")
+	cmd.Flags().StringVar(&f.telegramToken, "telegram-token", "", "optional Telegram Bot token for Hub alerts (or set ADARGA_HUB_TELEGRAM_TOKEN)")
+	cmd.Flags().StringVar(&f.telegramChatID, "telegram-chat-id", "", "optional Telegram chat ID for Hub alerts (or set ADARGA_HUB_TELEGRAM_CHAT_ID)")
+	cmd.Flags().StringVar(&f.webhookURL, "webhook-url", "", "optional generic JSON webhook URL for Hub alerts (or set ADARGA_HUB_WEBHOOK_URL)")
+	cmd.Flags().StringVar(&f.webhookSecret, "webhook-secret", "", "optional HMAC-SHA256 signing secret for generic webhook (or set ADARGA_HUB_WEBHOOK_SECRET)")
 	cmd.Flags().StringVar(&f.geoIPASN, "geoip-asn", "", "optional MaxMind GeoLite2-ASN.mmdb path (or set ADARGA_GEOIP_ASN_PATH)")
 	cmd.Flags().StringVar(&f.geoIPCountry, "geoip-country", "", "optional MaxMind GeoLite2-Country.mmdb path (or set ADARGA_GEOIP_COUNTRY_PATH)")
 	cmd.Flags().StringVar(&f.dbPath, "db", defaultHubDBPath, "bbolt database path for persisting fleet state (empty disables persistence)")
@@ -84,8 +94,13 @@ func runFleetHub(parentCtx context.Context, out io.Writer, f hubCLIFlags) error 
 		ListenAddr:        f.listenAddr,
 		Token:             token,
 		ViewerToken:       envFallback(f.viewerToken, "ADARGA_FLEET_VIEWER_TOKEN"),
+		OperatorTokens:    fleet.ParseOperatorTokens(envFallback(f.operators, "ADARGA_FLEET_OPERATORS")),
 		Version:           Version,
 		DiscordWebhookURL: envFallback(f.discordWebhook, "ADARGA_HUB_DISCORD_URL"),
+		TelegramBotToken:  envFallback(f.telegramToken, "ADARGA_HUB_TELEGRAM_TOKEN"),
+		TelegramChatID:    envFallback(f.telegramChatID, "ADARGA_HUB_TELEGRAM_CHAT_ID"),
+		WebhookURL:        envFallback(f.webhookURL, "ADARGA_HUB_WEBHOOK_URL"),
+		WebhookSecret:     envFallback(f.webhookSecret, "ADARGA_HUB_WEBHOOK_SECRET"),
 		GeoIPASNPath:      envFallback(f.geoIPASN, "ADARGA_GEOIP_ASN_PATH"),
 		GeoIPCountryPath:  envFallback(f.geoIPCountry, "ADARGA_GEOIP_COUNTRY_PATH"),
 		Store:             st,

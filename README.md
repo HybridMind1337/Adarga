@@ -107,13 +107,13 @@ flowchart LR
 | --- | --- | --- |
 | **Zero-Config & Multi-Game Discovery** | OS, kernel, KVM/virtio NIC driver, link speed, listening sockets, Docker/Pterodactyl containers, logs, active SSH sessions | Parallel bounded protocol probes (`A2S_INFO`, Minecraft SLP, HTTP, SSH); auto-detects **CS 1.6, CS2, Rust, Minecraft Java/Bedrock, WoW, FiveM, Pterodactyl** and dynamically scales host & per-port PPS/SYN floors; `adarga doctor` diagnostics |
 | **Zero-Drop KVM & Kernel Capture** | Embedded XDP ingress + TC egress (`TCX` on kernels >= 6.6, `clsact` fallback) + pure-Go `AF_PACKET TPACKET_V3` fallback | Automatically selects `xdp_generic` (SKB) on virtualized NICs (`virtio_net`, `hv_netvsc`, `vmxnet3`, `xen_netfront`) running game servers to avoid 0.5-2s native XDP RX queue reset drops; per-CPU counters and bounded `BPF_MAP_TYPE_LRU_HASH` |
-| **Active Player Shield & CGNAT Safety** | Bounded LRU `PlayerShield`, per-port baseline learning, `disable_subnet_expansion`, `protected_ports` | Tracks normal-rate connected players (instant TCP / 15-tick UDP) to prevent false bans while immediately revoking immunity on flood (`>= 300 PPS`); auto-enables CGNAT-safe `/32` mode on game hosts (no `/24` ISP collateral bans) |
+| **Active Player Shield, XDP Query Shield & GeoShield** | Bounded LRU `PlayerShield`, narrow XDP game-query drop filters (`A2S_INFO`/`A2S_PLAYER`/`A2S_RULES`, FiveM, RakNet), fail-open 1-click GeoIP/ASN Emergency Shield, `disable_subnet_expansion`, `protected_ports` | Drops distributed game query floods at XDP line rate while never affecting connected gameplay; protects normal-rate players (instant TCP / 15-tick UDP) with immediate revocation on flood (`>= 300 PPS`); auto-enables CGNAT-safe `/32` mode on game hosts |
 | **Adaptive Baseline & Signature Engine** | Hierarchical seasonal model (`global` -> `24h` -> `168h`), O(1)-memory P2 quantiles + streaming MAD + EWMA | Cold-start confidence gating (stays `LevelObserve` until baseline matures); 3-layer poisoning guard; statistical `offset + value + mask` XDP signature extraction gated at >= 80% recall and <= 1% false-positive rate |
 | **L3/L4, Game & L7 Detection** | Volumetric, uplink over-capacity, TCP SYN, UDP/amplification, ICMP, GoldSrc/Source A2S, Minecraft, FiveM, RakNet, WireGuard (strict 148-byte check), conntrack exhaustion, port scan, SSH (`auth.log` + zero-CGO `journald`), HTTP L7 | Rotation-safe log tailer + `journalctl --output=json` stream; Cloudflare-verified XFF real-IP extraction + optional Cloudflare API Under Attack Mode auto-escalation with fail-open TTL; host integrity & egress abuse detection |
 | **Container-Safe Firewall** | `nftables` (`table inet adarga`) and `iptables + ipset` (`hash:net timeout`) | Pre-DNAT `raw PREROUTING (-300)` ingress + `FORWARD`/`OUTPUT` egress protecting both host and DNAT'd Docker/Pterodactyl containers; two-stage host & container `SYNPROXY`; unconditional ban on blind port-wide UDP rate-limits |
-| **Multi-VPS Fleet Hub & SOC Dashboard** | Built-in `adarga hub` coordinator + embedded statically exported **Next.js 15 / React 19 / TypeScript / Tailwind v4** SOC UI (`//go:embed all:dist`) | Live node grid & per-node `NodeDrawer` sparklines, discovered services/workloads, GeoIP/ASN analytics, Explainability + Operator/Health Audit Log with CSV/JSON export, Global Fleet Whitelist, Bulk Ban, `Ctrl+K` Command Palette, 1-click `Observe-Only / Active` toggle, Read-Only Viewer RBAC, Hub Dead Man's Switch Discord V2 alerts, and 1-line onboarding (`adarga join` / `deploy/join.sh`) |
+| **Multi-VPS Fleet Hub & SOC Dashboard** | Built-in `adarga hub` coordinator (`bbolt` persistent history/incidents/bans/whitelist/GeoShield) + embedded statically exported **Next.js 15 / React 19 / TypeScript / Tailwind v4** SOC UI (`//go:embed all:dist`) | Live SSE push stream (`LIVE SSE`), persisted fleet telemetry charts, `NodeDrawer` sparklines, 1-click GeoIP/ASN Emergency Shield, direct Wireshark `.pcap` download, named operator audit attribution (`ADARGA_FLEET_OPERATORS`), Read-Only Viewer RBAC, Global Whitelist, Bulk Ban, `Ctrl+K`, 1-click `Observe-Only` toggle, Dead Man's Switch alerts, and 1-line onboarding (`adarga join` / `deploy/join.sh`) |
 | **Threat Intel, GeoIP & Forensics** | Spamhaus DROP v4/v6 JSON, FireHOL level1, public-NIC-only bogons, Tor exit flag, zero-dep pure-Go MaxMind `.mmdb` GeoIP/ASN reader, optional TCP-only AbuseIPDB, PCAP ring dump | Whitelist and local/Docker subnets always override feeds; offline `bbolt` cache; 256 MiB disk-rotated Wireshark `.pcap` dumps; incident timelines (TTD/TTM); ready-to-import Grafana dashboard (`deploy/grafana-dashboard.json`) |
-| **Discord Components V2 & Signed Updates** | Multi-channel (`critical`/`warning`/`info`) Discord Components V2 cards, ban aggregation, persistent `bbolt` queue, HTTP 429 `Retry-After`, minisign Ed25519 self-updater | Zero lost critical alerts across restarts; strict SemVer anti-downgrade; atomic binary swap + paired pre-migration DB rollback; SPDX SBOMs + SHA-256 checksums + SLSA Build Provenance attestations |
+| **Multi-Channel Alerting & Signed Updates** | Discord Components V2 (`critical`/`warning`/`info`), Telegram Bot API, HMAC-SHA256 generic JSON Webhook (`notify.MultiNotifier`), persistent `bbolt` queue, minisign Ed25519 self-updater | Zero lost critical alerts across restarts; HTTP 429 `Retry-After`; strict SemVer anti-downgrade; atomic binary swap + paired pre-migration DB rollback; SPDX SBOMs + SHA-256 checksums + SLSA Build Provenance attestations |
 
 ---
 
@@ -140,10 +140,13 @@ flowchart LR
 
 Detailed documentation:
 - Architecture & interface contracts: [docs/architecture.md](docs/architecture.md)
+- Threat Model & Attack Surface Analysis: [docs/threat-model.md](docs/threat-model.md)
 - Operator Runbook (EN): [docs/runbook.md](docs/runbook.md)
 - Quickstart Guide (BG): [docs/quickstart-bg.md](docs/quickstart-bg.md)
 - External Heartbeat / Dead Man's Switch: [docs/heartbeat.md](docs/heartbeat.md)
+- Production Hub TLS Reverse Proxy Templates: [deploy/Caddyfile.example](deploy/Caddyfile.example) | [deploy/nginx-hub.conf.example](deploy/nginx-hub.conf.example)
 - Annotated Configuration Reference: [deploy/config.example.json](deploy/config.example.json)
+- Release History: [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
@@ -155,13 +158,13 @@ Pre-built static binaries (`linux/amd64`, `linux/arm64`), Debian/Ubuntu (`.deb`)
 
 ```bash
 # Debian / Ubuntu (.deb) — replace version with latest release tag
-curl -fsSLO https://github.com/HybridMind1337/Adarga/releases/download/v2.5.0/adarga_2.5.0_linux_amd64.deb
-sudo dpkg -i adarga_2.5.0_linux_amd64.deb
+curl -fsSLO https://github.com/HybridMind1337/Adarga/releases/download/v2.6.0/adarga_2.6.0_linux_amd64.deb
+sudo dpkg -i adarga_2.6.0_linux_amd64.deb
 sudo adarga install
 sudo systemctl enable --now adarga.service
 
 # Verify SLSA Build Provenance via GitHub CLI
-gh attestation verify adarga_2.5.0_linux_amd64.deb --repo HybridMind1337/Adarga
+gh attestation verify adarga_2.6.0_linux_amd64.deb --repo HybridMind1337/Adarga
 ```
 
 ### Multi-VPS Fleet Hub + 1-Line Node Join

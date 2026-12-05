@@ -38,6 +38,8 @@ type ClientOptions struct {
 	WorkloadFn       func() *NodeWorkload
 	IncidentsFn      func() []SharedIncident
 	ApplyWhitelistFn func(context.Context, []WhitelistEntry) error
+	ApplyGeoShieldFn func(*respond.GeoShieldPolicy)
+	UploadPCAPFn     func(context.Context) (filename string, data []byte, err error)
 	NotifyTestFn     func(context.Context) error
 	UpdateFn         func(context.Context) (string, error)
 	SetObserveFn     func(bool)
@@ -64,6 +66,8 @@ type Client struct {
 	workloadFn       func() *NodeWorkload
 	incidentsFn      func() []SharedIncident
 	applyWhitelistFn func(context.Context, []WhitelistEntry) error
+	applyGeoShieldFn func(*respond.GeoShieldPolicy)
+	uploadPCAPFn     func(context.Context) (string, []byte, error)
 	notifyTestFn     func(context.Context) error
 	updateFn         func(context.Context) (string, error)
 	setObserveFn     func(bool)
@@ -113,6 +117,8 @@ func NewClient(opts ClientOptions) *Client {
 		workloadFn:       opts.WorkloadFn,
 		incidentsFn:      opts.IncidentsFn,
 		applyWhitelistFn: opts.ApplyWhitelistFn,
+		applyGeoShieldFn: opts.ApplyGeoShieldFn,
+		uploadPCAPFn:     opts.UploadPCAPFn,
 		notifyTestFn:     opts.NotifyTestFn,
 		updateFn:         opts.UpdateFn,
 		setObserveFn:     opts.SetObserveFn,
@@ -186,6 +192,9 @@ func (c *Client) SyncOnce(ctx context.Context) error {
 		if wlErr := c.applyWhitelistFn(ctx, syncResp.Whitelist); wlErr != nil {
 			c.log.WarnContext(ctx, "failed to sync fleet whitelist locally", "error", wlErr)
 		}
+	}
+	if c.applyGeoShieldFn != nil {
+		c.applyGeoShieldFn(syncResp.GeoShield)
 	}
 	c.applyCommand(ctx, syncResp.Command)
 	c.applySharedBans(ctx, syncResp.Bans, now)
@@ -294,7 +303,46 @@ func (c *Client) applyCommand(ctx context.Context, cmd *NodeCommand) {
 			c.setObserveFn(false)
 			c.log.InfoContext(ctx, "fleet command switched node into active protection mode")
 		}
+	case "upload_pcap":
+		if c.uploadPCAPFn != nil {
+			fname, raw, err := c.uploadPCAPFn(ctx)
+			if err != nil {
+				c.log.WarnContext(ctx, "fleet upload_pcap command failed", "error", err)
+			} else if len(raw) > 0 {
+				if upErr := c.UploadPCAP(ctx, fname, raw); upErr != nil {
+					c.log.WarnContext(ctx, "failed to upload pcap to fleet hub", "file", fname, "error", upErr)
+				}
+			}
+		}
 	}
+}
+
+// UploadPCAP sends a bounded forensic PCAP snapshot (<= MaxHubPCAPBytes) to the Hub.
+func (c *Client) UploadPCAP(ctx context.Context, filename string, data []byte) error {
+	if c == nil || len(data) == 0 || len(data) > MaxHubPCAPBytes {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.hubURL+"/api/v1/pcaps/upload", bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("build pcap upload request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("X-Adarga-Node", c.nodeName)
+	req.Header.Set("X-Adarga-Filename", filename)
+	req.Header.Set("Content-Type", "application/vnd.tcpdump.pcap")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return errors.New(logx.RedactString(fmt.Sprintf("pcap upload failed: %v", err)))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if _, cpErr := io.Copy(io.Discard, io.LimitReader(resp.Body, maxClientRespBytes)); cpErr != nil {
+		return fmt.Errorf("drain pcap upload response: %w", cpErr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("pcap upload HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func (c *Client) applySharedBans(ctx context.Context, bans []SharedBan, now time.Time) {

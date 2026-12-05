@@ -58,4 +58,24 @@ const (
 	// IPv4ExpansionPrefixBits is the target CIDR size when consolidating multiple
 	// distinct non-spoofed IPv4 attackers from the same /24 subnet.
 	IPv4ExpansionPrefixBits = 24
+
+	// GameQueryXDPFilterTTL is the short fail-open kernel TTL for narrow XDP
+	// connectionless game query filters (A2S_INFO/PLAYER/RULES, FiveM, RakNet Ping).
+	GameQueryXDPFilterTTL = 2 * time.Minute
+
+	// GeoShieldDefaultTTL is the default fail-open duration for a 1-click GeoIP/ASN
+	// emergency shield activated from the Fleet Hub SOC Dashboard.
+	GeoShieldDefaultTTL = 15 * time.Minute
+
+	// GeoShieldMaxTTL bounds operator-activated GeoIP/ASN emergency shield policies
+	// so temporary geo restrictions always expire fail-open.
+	GeoShieldMaxTTL = 2 * time.Hour
+
+	// GeoShieldBanTTL is the short fail-open kernel ban TTL applied to non-allowed
+	// foreign talkers while GeoIP/ASN emergency shield is engaged.
+	GeoShieldBanTTL = 5 * time.Minute
+
+	// GeoShieldMinTalkerPPS is the minimum ingress packet rate from a non-allowed
+	// foreign IP before GeoShield issues a short fail-open ban (ignoring stray probes).
+	GeoShieldMinTalkerPPS uint64 = 10
 )

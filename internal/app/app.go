@@ -27,6 +27,8 @@ import (
 	"github.com/hybridmind1337/adarga/internal/metrics"
 	"github.com/hybridmind1337/adarga/internal/notify"
 	"github.com/hybridmind1337/adarga/internal/notify/discord"
+	"github.com/hybridmind1337/adarga/internal/notify/telegram"
+	"github.com/hybridmind1337/adarga/internal/notify/webhook"
 	"github.com/hybridmind1337/adarga/internal/protocol"
 	"github.com/hybridmind1337/adarga/internal/respond"
 	"github.com/hybridmind1337/adarga/internal/store"
@@ -76,6 +78,7 @@ type App struct {
 	journal   *detlog.JournaldStream
 	sshDet    *detlog.SSHDetector
 	fleetCli  *fleet.Client
+	geoShield *respond.GeoShield
 
 	invMu      sync.RWMutex
 	inv        discovery.Inventory
@@ -127,6 +130,7 @@ func initBaseApp(opts Options) *App {
 		detectors: instantiateDetectors(),
 		recorder:  forensics.NewRecorder(forensics.Options{OutputDir: opts.Config.ForensicsDir}),
 		metricsS:  api.NewMetricsServer(opts.Config.MetricsAddr),
+		geoShield: respond.NewGeoShield(),
 	}
 }
 
@@ -166,9 +170,25 @@ func (a *App) initProtectionPipeline(ctx context.Context, opts Options) error {
 		UseLegacyEmbeds: opts.Config.Discord.LegacyEmbeds,
 		Clock:           a.clk,
 	})
-	a.notifier = discordN
+	var sinks []notify.Notifier
+	sinks = append(sinks, discordN)
+	if tg := telegram.New(telegram.Config{
+		BotToken: opts.Config.Telegram.BotToken,
+		ChatID:   opts.Config.Telegram.ChatID,
+		Hostname: a.host.Hostname,
+	}); tg != nil {
+		sinks = append(sinks, tg)
+	}
+	if wh := webhook.New(webhook.Config{
+		URL:      opts.Config.Webhook.URL,
+		Secret:   opts.Config.Webhook.Secret,
+		Hostname: a.host.Hostname,
+	}); wh != nil {
+		sinks = append(sinks, wh)
+	}
+	a.notifier = notify.NewMulti(sinks...)
 	a.disp = notify.NewDispatcher(notify.DispatcherOptions{
-		Notifier:   discordN,
+		Notifier:   a.notifier,
 		Store:      a.st,
 		Aggregator: notify.NewAggregator(a.host, 0, 0, 0),
 		Clock:      a.clk,
@@ -313,6 +333,8 @@ func (a *App) initOptionalIntegrations(opts Options) {
 		WorkloadFn:       a.fleetWorkloadSnapshot,
 		IncidentsFn:      a.fleetIncidentsSnapshot,
 		ApplyWhitelistFn: a.applyFleetWhitelist,
+		ApplyGeoShieldFn: a.applyFleetGeoShield,
+		UploadPCAPFn:     a.readLatestForensicsPCAP,
 		NotifyTestFn:     a.triggerFleetNotifyTest,
 		UpdateFn:         a.triggerUpdate,
 		SetObserveFn:     a.guard.SetObserveOnly,

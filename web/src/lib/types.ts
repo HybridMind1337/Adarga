@@ -97,18 +97,49 @@ export type NodeCommandAction =
   | "notify_test"
   | "update"
   | "observe_on"
-  | "observe_off";
+  | "observe_off"
+  | "upload_pcap";
+
+export interface GeoShieldPolicy {
+  active: boolean;
+  allowed_countries?: string[];
+  allowed_asns?: number[];
+  expires_at?: string;
+  issued_by?: string;
+  reason?: string;
+}
+
+export interface HubTelemetrySample {
+  timestamp: string;
+  ingress_pps: number;
+  ingress_bps: number;
+  egress_pps: number;
+  dropped_pps: number;
+  nodes_online: number;
+}
+
+export interface PCAPMeta {
+  id: string;
+  node_name: string;
+  filename: string;
+  size_bytes: number;
+  created_at: string;
+}
 
 export interface FleetSnapshot {
   hub_version: string;
   role: FleetRole;
+  actor?: string;
   geoip_enabled: boolean;
+  geo_shield?: GeoShieldPolicy;
   server_time: string;
   nodes: NodeHeartbeat[];
   bans: SharedBan[];
   incidents: SharedIncident[];
   whitelist: WhitelistEntry[];
   audit: AuditEntry[];
+  history?: HubTelemetrySample[];
+  pcaps?: PCAPMeta[];
 }
 
 export interface TelemetryPoint {

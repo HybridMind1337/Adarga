@@ -3,6 +3,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -215,13 +219,120 @@ func (a *App) evaluateTick(ctx context.Context) {
 
 	if len(allFindings) > 0 {
 		a.recordFleetIncidents(allFindings, now)
+		a.applyGameQueryXDPFilters(ctx, allFindings, samples)
 		if _, err := a.coord.Handle(ctx, allFindings); err != nil {
 			a.log.WarnContext(ctx, "response coordinator error", "error", err)
 		}
 	}
+	a.enforceGeoShield(ctx, traffic, now)
 	a.handleCloudflareEscalation(ctx, allFindings, now)
 
 	a.publishMetrics(ctx, traffic)
+}
+
+func (a *App) applyGameQueryXDPFilters(ctx context.Context, findings []detect.Finding, samples []capture.PacketSample) {
+	if a.capSrc == nil || a.guard.ObserveOnly() || a.coord.IsDisabled() || len(samples) == 0 {
+		return
+	}
+	seenPorts := make(map[uint16]struct{})
+	for i := range findings {
+		f := &findings[i]
+		if f.Category != detect.CategoryGameQuery || f.Transport != protocol.TransportUDP || f.DstPort == 0 {
+			continue
+		}
+		if f.Evidence.Confidence < defaults.BaselineConfidenceReady {
+			continue
+		}
+		if _, dup := seenPorts[f.DstPort]; dup {
+			continue
+		}
+		seenPorts[f.DstPort] = struct{}{}
+		for _, flt := range respond.BuildGameQueryXDPFilters(f.DstPort, samples, defaults.GameQueryXDPFilterTTL) {
+			if err := a.capSrc.ApplyXDPFilter(ctx, flt); err != nil {
+				a.log.WarnContext(ctx, "failed to install game query XDP filter", "filter", flt.ID, "error", err)
+			} else {
+				a.log.InfoContext(ctx, "installed XDP line-rate game query filter", "filter", flt.ID, "port", flt.DstPort, "duration", flt.Duration)
+			}
+		}
+	}
+}
+
+func (a *App) applyFleetGeoShield(pol *respond.GeoShieldPolicy) {
+	if a.geoShield == nil {
+		return
+	}
+	if pol == nil || !pol.Active {
+		a.geoShield.Disable()
+		return
+	}
+	a.geoShield.Set(*pol, a.clk.Now().UTC())
+}
+
+func (a *App) enforceGeoShield(ctx context.Context, traffic metrics.Snapshot, now time.Time) {
+	if a.geoShield == nil || a.intelEng == nil || a.coord == nil || a.guard.ObserveOnly() || a.coord.IsDisabled() {
+		return
+	}
+	pol := a.geoShield.Snapshot(now)
+	if !pol.Active {
+		return
+	}
+	for i := range traffic.TopTalkers {
+		t := &traffic.TopTalkers[i]
+		if t.Direction != protocol.DirectionIngress || !t.SrcIP.IsValid() || t.Packets < defaults.GeoShieldMinTalkerPPS {
+			continue
+		}
+		if a.wl != nil {
+			if _, ok := a.wl.ContainsAddr(t.SrcIP); ok {
+				continue
+			}
+		}
+		m := a.intelEng.Check(t.SrcIP)
+		isPlayer := a.coord.IsActivePlayer(t.SrcIP, now)
+		blocked, remaining := a.geoShield.ShouldBlock(t.SrcIP, m.Country, m.ASN, now, isPlayer)
+		if !blocked {
+			continue
+		}
+		banTTL := min(remaining, defaults.GeoShieldBanTTL)
+		pfx := respond.BanPrefixForAddr(t.SrcIP)
+		reason := fmt.Sprintf("geoshield: %s (country=%s asn=%d)", pol.Reason, m.Country, m.ASN)
+		if banErr := a.coord.ManualBan(ctx, pfx, protocol.DirectionIngress, banTTL, reason); banErr != nil {
+			a.log.DebugContext(ctx, "geoshield skipped ban", "prefix", pfx, "error", banErr)
+		}
+	}
+}
+
+func (a *App) readLatestForensicsPCAP(_ context.Context) (filename string, data []byte, err error) {
+	dir := strings.TrimSpace(a.cfg.ForensicsDir)
+	if dir == "" {
+		return "", nil, fmt.Errorf("forensics_dir not configured")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", nil, fmt.Errorf("read forensics dir: %w", err)
+	}
+	type cand struct {
+		name string
+		mod  time.Time
+	}
+	var pcaps []cand
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".pcap") {
+			continue
+		}
+		if info, infoErr := e.Info(); infoErr == nil && info.Size() > 0 && info.Size() <= fleet.MaxHubPCAPBytes {
+			pcaps = append(pcaps, cand{name: e.Name(), mod: info.ModTime()})
+		}
+	}
+	if len(pcaps) == 0 {
+		return "", nil, fmt.Errorf("no forensic .pcap files <= 2 MiB found in %s", dir)
+	}
+	sort.Slice(pcaps, func(i, j int) bool { return pcaps[i].mod.After(pcaps[j].mod) })
+	chosen := pcaps[0].name
+	raw, err := os.ReadFile(filepath.Join(dir, chosen))
+	if err != nil {
+		return "", nil, fmt.Errorf("read pcap %s: %w", chosen, err)
+	}
+	return chosen, raw, nil
 }
 
 func (a *App) observeActiveGamePlayers(inv discovery.Inventory, traffic metrics.Snapshot, now time.Time) {

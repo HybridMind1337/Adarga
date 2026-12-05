@@ -1,0 +1,35 @@
+# Production Caddyfile for Adarga Fleet Hub (Zeus)
+# Automatic Let's Encrypt TLS + Live SSE streaming + Strict Security Headers.
+#
+# Usage:
+#   1. Replace soc.example.com with your subdomain pointing to Zeus.
+#   2. Ensure adarga-hub.service listens on 127.0.0.1:9478.
+#   3. Copy to /etc/caddy/Caddyfile and run: sudo systemctl reload caddy
+
+soc.example.com {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	# Live Server-Sent Events stream: disable buffering and flush immediately.
+	handle /api/v1/events {
+		reverse_proxy 127.0.0.1:9478 {
+			flush_interval -1
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	# Fleet Hub API & Embedded Next.js SOC Web Dashboard.
+	handle {
+		reverse_proxy 127.0.0.1:9478 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}

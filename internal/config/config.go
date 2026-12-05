@@ -29,6 +29,18 @@ type DiscordConfig struct {
 	LegacyEmbeds bool   `json:"legacy_embeds,omitempty"`
 }
 
+// TelegramConfig holds optional Telegram Bot API credentials for alert delivery.
+type TelegramConfig struct {
+	BotToken string `json:"bot_token,omitempty"`
+	ChatID   string `json:"chat_id,omitempty"`
+}
+
+// WebhookConfig holds optional generic JSON webhook URL and HMAC-SHA256 signing secret.
+type WebhookConfig struct {
+	URL    string `json:"url,omitempty"`
+	Secret string `json:"secret,omitempty"`
+}
+
 // CloudflareConfig holds optional Cloudflare API credentials for L7 edge auto-escalation.
 type CloudflareConfig struct {
 	APIToken string `json:"api_token,omitempty"`
@@ -60,6 +72,8 @@ type Config struct {
 	ForceAFPacket          bool             `json:"force_af_packet,omitempty"`
 	ObserveOnly            bool             `json:"observe_only,omitempty"`
 	Discord                DiscordConfig    `json:"discord"`
+	Telegram               TelegramConfig   `json:"telegram"`
+	Webhook                WebhookConfig    `json:"webhook"`
 	Cloudflare             CloudflareConfig `json:"cloudflare"`
 	Fleet                  FleetConfig      `json:"fleet"`
 }
@@ -106,6 +120,10 @@ func applyEnvOverrides(cfg *Config) {
 	setIfEnv(&cfg.Discord.CriticalURL, "ADARGA_DISCORD_CRITICAL")
 	setIfEnv(&cfg.Discord.WarningURL, "ADARGA_DISCORD_WARNING")
 	setIfEnv(&cfg.Discord.InfoURL, "ADARGA_DISCORD_INFO")
+	setIfEnv(&cfg.Telegram.BotToken, "ADARGA_TELEGRAM_BOT_TOKEN")
+	setIfEnv(&cfg.Telegram.ChatID, "ADARGA_TELEGRAM_CHAT_ID")
+	setIfEnv(&cfg.Webhook.URL, "ADARGA_WEBHOOK_URL")
+	setIfEnv(&cfg.Webhook.Secret, "ADARGA_WEBHOOK_SECRET")
 	setIfEnv(&cfg.GeoIPASNPath, "ADARGA_GEOIP_ASN_PATH")
 	setIfEnv(&cfg.GeoIPCountryPath, "ADARGA_GEOIP_COUNTRY_PATH")
 	setIfEnv(&cfg.Cloudflare.APIToken, "ADARGA_CLOUDFLARE_TOKEN")

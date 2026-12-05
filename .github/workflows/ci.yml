@@ -124,6 +124,26 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
           govulncheck ./...
 
+  fuzz:
+    name: Continuous Go Fuzzing
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Fuzz protocol and threat-intel parsers
+        run: |
+          go test -fuzz=FuzzParseValveAndMinecraft -fuzztime=10s ./internal/protocol
+          go test -fuzz=FuzzIntelFeedParsers -fuzztime=10s ./internal/intel
+
   build:
     name: Static Build (${{ matrix.goarch }})
     runs-on: ubuntu-latest

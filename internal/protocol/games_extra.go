@@ -6,11 +6,13 @@ const (
 	// FiveM (CitizenFX) connectionless query prefix length (4-byte 0xFFFFFFFF + command).
 	fiveMMinPayloadLen = 11
 
-	// RakNet Unconnected Ping (Minecraft Bedrock, Rust, Ark): 1-byte ID + 8-byte time + 16-byte magic.
-	rakNetPingID1           byte = 0x01
-	rakNetPingID2           byte = 0x02
-	rakNetMagicOffset            = 9
-	rakNetMinUnconnectedLen      = 25
+	// RakNetPingID1 is the RakNet Unconnected Ping packet ID (0x01).
+	RakNetPingID1 byte = 0x01
+	// RakNetPingID2 is the RakNet Unconnected Ping Open Connections packet ID (0x02).
+	RakNetPingID2 byte = 0x02
+	// RakNetMagicOffset is the L4 payload byte offset of the 16-byte RakNet offline magic.
+	RakNetMagicOffset       = 9
+	rakNetMinUnconnectedLen = 25
 
 	// WireGuard Handshake Initiation (Type 1) is always 148 bytes on the wire.
 	wireGuardTypeHandshakeInit byte   = 0x01
@@ -19,7 +21,8 @@ const (
 )
 
 var (
-	rakNetOfflineMagic = []byte{
+	// RakNetOfflineMagic is the canonical 16-byte RakNet offline magic sequence.
+	RakNetOfflineMagic = [16]byte{
 		0x00, 0xff, 0xff, 0x00, 0xfe, 0xfe, 0xfe, 0xfe,
 		0xfd, 0xfd, 0xfd, 0xfd, 0x12, 0x34, 0x56, 0x78,
 	}
@@ -51,10 +54,10 @@ func IsRakNetUnconnectedPing(payload []byte) bool {
 	if len(payload) < rakNetMinUnconnectedLen {
 		return false
 	}
-	if payload[0] != rakNetPingID1 && payload[0] != rakNetPingID2 {
+	if payload[0] != RakNetPingID1 && payload[0] != RakNetPingID2 {
 		return false
 	}
-	return bytes.Equal(payload[rakNetMagicOffset:rakNetMagicOffset+len(rakNetOfflineMagic)], rakNetOfflineMagic)
+	return bytes.Equal(payload[RakNetMagicOffset:RakNetMagicOffset+len(RakNetOfflineMagic)], RakNetOfflineMagic[:])
 }
 
 // IsWireGuardHandshakeInitiation reports whether a UDP payload matches a WireGuard

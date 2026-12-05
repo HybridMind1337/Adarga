@@ -136,6 +136,11 @@ func (e *Engine) ActiveProtectedPlayers() int {
 	return e.players.ActiveCount()
 }
 
+// IsActivePlayer reports whether ip is currently protected by the Active Player Shield.
+func (e *Engine) IsActivePlayer(ip netip.Addr, now time.Time) bool {
+	return e.players.IsProtected(ip, now)
+}
+
 // Handle evaluates findings against the 0..5 escalation ladder and executes
 // guarded mitigations while persisting full explainability decisions.
 // When disabled after panic, findings are ignored without modifying firewall state.

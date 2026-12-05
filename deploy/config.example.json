@@ -14,6 +14,14 @@
     "info_url": "",
     "legacy_embeds": false
   },
+  "telegram": {
+    "bot_token": "",
+    "chat_id": ""
+  },
+  "webhook": {
+    "url": "",
+    "secret": ""
+  },
   "cloudflare": {
     "api_token": "",
     "zone_id": ""

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hybridmind1337/adarga/internal/protocol"
+	"github.com/hybridmind1337/adarga/internal/respond"
 )
 
 const (
@@ -34,6 +35,14 @@ const (
 	MaxAuditEntries = 250
 	// MaxBulkBanEntries caps prefixes accepted in a single bulk-ban API request.
 	MaxBulkBanEntries = 256
+	// MaxHistorySamples bounds persisted fleet aggregate telemetry points in bbolt.
+	MaxHistorySamples = 360
+	// MaxHubPCAPs bounds forensic PCAP captures retained on the Hub for SOC download.
+	MaxHubPCAPs = 16
+	// MaxHubPCAPBytes caps each uploaded PCAP capture at 2 MiB to bound Hub RAM.
+	MaxHubPCAPBytes = 2 * 1024 * 1024
+	// MaxSSEClients caps concurrent SSE dashboard streams on a single Hub.
+	MaxSSEClients = 64
 	// MaxSyncBodyBytes limits HTTP JSON request payload sizes on the Hub API.
 	MaxSyncBodyBytes = 512 * 1024
 	// MaxHubHeaderBytes limits HTTP header size on the Hub server.
@@ -53,6 +62,12 @@ const (
 	MetaKeyWhitelist = "fleet_whitelist"
 	// MetaKeyAuditLog is the bbolt meta key persisting operator & health audit events.
 	MetaKeyAuditLog = "fleet_audit_log"
+	// MetaKeyIncidents is the bbolt meta key persisting recent fleet incidents.
+	MetaKeyIncidents = "fleet_incidents"
+	// MetaKeyHistory is the bbolt meta key persisting aggregate fleet telemetry samples.
+	MetaKeyHistory = "fleet_history"
+	// MetaKeyGeoShield is the bbolt meta key persisting active GeoIP/ASN emergency policy.
+	MetaKeyGeoShield = "fleet_geoshield"
 )
 
 // NodeService summarizes a discovered listening service or container on a VPS node.
@@ -99,8 +114,28 @@ type NodeHeartbeat struct {
 	UptimeSeconds        int64         `json:"uptime_seconds"`
 	Services             []NodeService `json:"services,omitempty"`
 	Workload             *NodeWorkload `json:"workload,omitempty"`
+	RecentPCAPs          []PCAPMeta    `json:"recent_pcaps,omitempty"`
 	LastSeen             time.Time     `json:"last_seen"`
 	Online               bool          `json:"online"`
+}
+
+// TelemetrySample stores one persisted aggregate fleet PPS/BPS point for SOC charts.
+type TelemetrySample struct {
+	Timestamp time.Time `json:"timestamp"`
+	IngressPS float64   `json:"ingress_pps"`
+	IngressBS float64   `json:"ingress_bps"`
+	EgressPPS float64   `json:"egress_pps"`
+	DroppedPS float64   `json:"dropped_pps"`
+	NodesUp   int       `json:"nodes_online"`
+}
+
+// PCAPMeta describes a forensic PCAP capture available for download from the Hub.
+type PCAPMeta struct {
+	ID        string    `json:"id"`
+	NodeName  string    `json:"node_name"`
+	Filename  string    `json:"filename"`
+	SizeBytes int       `json:"size_bytes"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // SharedBan represents a TTL-bounded IP/prefix ban synchronized across the fleet.
@@ -175,23 +210,28 @@ type SyncRequest struct {
 }
 
 // SyncResponse is returned by the Fleet Hub with active fleet bans, fleet whitelist,
-// and any pending operator command for the requesting node.
+// active fail-open GeoIP/ASN emergency shield, and any pending operator command.
 type SyncResponse struct {
-	Bans       []SharedBan      `json:"bans"`
-	Whitelist  []WhitelistEntry `json:"whitelist,omitempty"`
-	Command    *NodeCommand     `json:"command,omitempty"`
-	ServerTime time.Time        `json:"server_time"`
+	Bans       []SharedBan              `json:"bans"`
+	Whitelist  []WhitelistEntry         `json:"whitelist,omitempty"`
+	GeoShield  *respond.GeoShieldPolicy `json:"geo_shield,omitempty"`
+	Command    *NodeCommand             `json:"command,omitempty"`
+	ServerTime time.Time                `json:"server_time"`
 }
 
 // Snapshot is the live read model served to the embedded SOC Web Dashboard.
 type Snapshot struct {
-	HubVersion   string           `json:"hub_version"`
-	Role         string           `json:"role"`
-	GeoIPEnabled bool             `json:"geoip_enabled"`
-	ServerTime   time.Time        `json:"server_time"`
-	Nodes        []NodeHeartbeat  `json:"nodes"`
-	Bans         []SharedBan      `json:"bans"`
-	Incidents    []SharedIncident `json:"incidents"`
-	Whitelist    []WhitelistEntry `json:"whitelist"`
-	Audit        []AuditEntry     `json:"audit"`
+	HubVersion   string                  `json:"hub_version"`
+	Role         string                  `json:"role"`
+	Actor        string                  `json:"actor,omitempty"`
+	GeoIPEnabled bool                    `json:"geoip_enabled"`
+	GeoShield    respond.GeoShieldPolicy `json:"geo_shield"`
+	ServerTime   time.Time               `json:"server_time"`
+	Nodes        []NodeHeartbeat         `json:"nodes"`
+	Bans         []SharedBan             `json:"bans"`
+	Incidents    []SharedIncident        `json:"incidents"`
+	Whitelist    []WhitelistEntry        `json:"whitelist"`
+	Audit        []AuditEntry            `json:"audit"`
+	History      []TelemetrySample       `json:"history,omitempty"`
+	PCAPs        []PCAPMeta              `json:"pcaps,omitempty"`
 }

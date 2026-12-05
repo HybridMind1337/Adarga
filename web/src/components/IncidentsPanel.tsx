@@ -16,15 +16,23 @@ import {
   downloadTextFile,
   formatNumber,
   type AuditEntry,
+  type PCAPMeta,
   type SharedIncident,
 } from "@/lib/types";
 
 interface IncidentsPanelProps {
   incidents: SharedIncident[];
   audit: AuditEntry[];
+  pcaps?: PCAPMeta[];
+  onDownloadPCAP?: (pcap: PCAPMeta) => void;
 }
 
-export function IncidentsPanel({ incidents, audit }: IncidentsPanelProps) {
+export function IncidentsPanel({
+  incidents,
+  audit,
+  pcaps = [],
+  onDownloadPCAP,
+}: IncidentsPanelProps) {
   const [subTab, setSubTab] = useState<"incidents" | "audit">("incidents");
   const [query, setQuery] = useState("");
   const [sevFilter, setSevFilter] = useState<string>("all");
@@ -109,6 +117,38 @@ export function IncidentsPanel({ incidents, audit }: IncidentsPanelProps) {
   };
 
   return (
+    <div className="space-y-4">
+      {pcaps.length > 0 && (
+        <div className="rounded-xl border border-hairline bg-surface-1 p-4">
+          <div className="mb-2.5 flex items-center justify-between">
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+              <Download className="h-3.5 w-3.5 text-brand-secure" />
+              Captured Forensic PCAPs (Wireshark)
+            </span>
+            <span className="font-mono text-[11px] text-ink-quaternary tabular-nums">
+              {pcaps.length} file(s)
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {pcaps.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => onDownloadPCAP?.(p)}
+                className="inline-flex items-center gap-2 rounded-lg border border-hairline-strong bg-surface-2 px-3 py-1.5 font-mono text-[11px] text-ink-secondary transition-colors hover:border-primary/40 hover:text-ink"
+              >
+                <Download className="h-3 w-3 text-primary-hover" />
+                <span>{p.node_name}</span>
+                <span className="text-ink-quaternary">/</span>
+                <span className="text-ink">{p.filename}</span>
+                <span className="text-ink-quaternary">
+                  ({Math.max(1, Math.round(p.size_bytes / 1024))} KB)
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     <div className="rounded-xl border border-hairline bg-surface-1">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline px-5 py-4">
         <div className="inline-flex rounded-lg border border-hairline bg-surface-2 p-0.5 text-xs">
@@ -332,6 +372,7 @@ export function IncidentsPanel({ incidents, audit }: IncidentsPanelProps) {
           </table>
         </div>
       )}
+      </div>
     </div>
   );
 }

@@ -27,6 +27,7 @@ import { CommandPalette } from "@/components/CommandPalette";
 import { NodeCommandModal, QuickBanModal } from "@/components/ConfirmModal";
 import { ConnectGuide } from "@/components/ConnectGuide";
 import { GeoAnalytics } from "@/components/GeoAnalytics";
+import { GeoShieldCard } from "@/components/GeoShieldCard";
 import { IncidentsPanel } from "@/components/IncidentsPanel";
 import { NodeDrawer } from "@/components/NodeDrawer";
 import { NodesTable } from "@/components/NodesTable";
@@ -41,6 +42,7 @@ import {
   type NavView,
   type NodeCommandAction,
   type NodeHeartbeat,
+  type PCAPMeta,
   type TelemetryPoint,
 } from "@/lib/types";
 
@@ -72,6 +74,7 @@ export default function FleetDashboardPage() {
   const [loading, setLoading] = useState(false);
   const [authError, setAuthError] = useState("");
   const [degraded, setDegraded] = useState(false);
+  const [sseLive, setSseLive] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [selectedNodeName, setSelectedNodeName] = useState<string | null>(null);
@@ -172,12 +175,32 @@ export default function FleetDashboardPage() {
           second: "2-digit",
         });
 
-        setHistory((prev) =>
-          [
+        setHistory((prev) => {
+          if (prev.length === 0 && snap.history && snap.history.length > 0) {
+            const hydratedPts: TelemetryPoint[] = snap.history
+              .slice(-MAX_TELEMETRY_POINTS)
+              .map((h) => {
+                const hts = new Date(h.timestamp).getTime() || ts;
+                return {
+                  ts: hts,
+                  label: new Date(hts).toLocaleTimeString([], {
+                    hour12: false,
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  }),
+                  pps: h.ingress_pps || 0,
+                  mbps: bpsToMbps(h.ingress_bps || 0),
+                  egressPps: h.egress_pps || 0,
+                };
+              });
+            return hydratedPts;
+          }
+          return [
             ...prev,
             { ts, label, pps: totalPPS, mbps: totalMbps, egressPps: totalEgress },
-          ].slice(-MAX_TELEMETRY_POINTS)
-        );
+          ].slice(-MAX_TELEMETRY_POINTS);
+        });
 
         setNodeHistories((prev) => {
           const next = { ...prev };
@@ -220,6 +243,37 @@ export default function FleetDashboardPage() {
     }, pollMs);
     return () => clearInterval(id);
   }, [api, paused, pollMs, fetchSnapshot]);
+
+  // Live SSE push stream (keeps Bearer token strictly in HTTP headers).
+  useEffect(() => {
+    if (!api || paused) {
+      setSseLive(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    const run = async () => {
+      while (!ctrl.signal.aborted) {
+        await api.streamEvents(
+          () => {
+            void fetchSnapshot(api);
+          },
+          (ok) => setSseLive(ok),
+          ctrl.signal
+        );
+        if (ctrl.signal.aborted) break;
+        await new Promise<void>((resolve) => {
+          reconnectTimer = setTimeout(resolve, 4000);
+        });
+      }
+    };
+    void run();
+    return () => {
+      ctrl.abort();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      setSseLive(false);
+    };
+  }, [api, paused, fetchSnapshot]);
 
   const handleAuthenticate = (nextToken: string, nextBaseURL: string) => {
     try {
@@ -327,6 +381,55 @@ export default function FleetDashboardPage() {
       await fetchSnapshot(api);
     } catch (err) {
       pushToast("error", err instanceof Error ? err.message : "Command failed");
+    }
+  };
+
+  const handleEnableGeoShield = async (
+    countries: string[],
+    asns: number[],
+    ttlSeconds: number,
+    reason: string
+  ) => {
+    if (!api) return;
+    try {
+      await api.setGeoShield(countries, asns, ttlSeconds, reason);
+      pushToast(
+        "success",
+        `GeoShield engaged (${countries.join(", ") || "ASNs"})`
+      );
+      await fetchSnapshot(api);
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to engage GeoShield"
+      );
+    }
+  };
+
+  const handleDisableGeoShield = async () => {
+    if (!api) return;
+    try {
+      await api.disableGeoShield();
+      pushToast("success", "GeoIP/ASN Emergency Shield disabled");
+      await fetchSnapshot(api);
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to disable GeoShield"
+      );
+    }
+  };
+
+  const handleDownloadPCAP = async (pcap: PCAPMeta) => {
+    if (!api) return;
+    try {
+      await api.downloadPCAP(pcap.id, pcap.filename);
+      pushToast("success", `Downloaded ${pcap.filename}`);
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "PCAP download failed"
+      );
     }
   };
 
@@ -548,8 +651,18 @@ export default function FleetDashboardPage() {
                     : "animate-pulse bg-semantic-success"
                 }`}
               />
-              {degraded ? "HUB UNREACHABLE" : "LIVE TELEMETRY"}
+              {degraded
+                ? "HUB UNREACHABLE"
+                : sseLive
+                  ? "LIVE SSE"
+                  : "LIVE TELEMETRY"}
             </span>
+
+            {snapshot?.actor && (
+              <span className="hidden rounded-full border border-hairline-strong bg-surface-2 px-2 py-0.5 font-mono text-[10px] text-ink-secondary sm:inline-flex">
+                {snapshot.actor}
+              </span>
+            )}
 
             {!canWrite && (
               <span className="inline-flex items-center gap-1 rounded-full border border-semantic-warning/30 bg-semantic-warning/10 px-2 py-0.5 font-mono text-[10px] font-medium text-semantic-warning">
@@ -654,6 +767,14 @@ export default function FleetDashboardPage() {
 
               <TelemetryChart points={history} />
 
+              <GeoShieldCard
+                policy={snapshot?.geo_shield}
+                nowMs={nowMs}
+                canWrite={canWrite}
+                onEnable={handleEnableGeoShield}
+                onDisable={handleDisableGeoShield}
+              />
+
               <GeoAnalytics
                 bans={bans}
                 incidents={incidents}
@@ -701,7 +822,12 @@ export default function FleetDashboardPage() {
           )}
 
           {view === "incidents" && (
-            <IncidentsPanel incidents={incidents} audit={audit} />
+            <IncidentsPanel
+              incidents={incidents}
+              audit={audit}
+              pcaps={snapshot?.pcaps ?? []}
+              onDownloadPCAP={(p) => void handleDownloadPCAP(p)}
+            />
           )}
 
           {view === "bans" && (

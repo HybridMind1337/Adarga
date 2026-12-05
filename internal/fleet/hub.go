@@ -23,7 +23,10 @@ import (
 	"github.com/hybridmind1337/adarga/internal/kit/clock"
 	"github.com/hybridmind1337/adarga/internal/notify"
 	"github.com/hybridmind1337/adarga/internal/notify/discord"
+	"github.com/hybridmind1337/adarga/internal/notify/telegram"
+	"github.com/hybridmind1337/adarga/internal/notify/webhook"
 	"github.com/hybridmind1337/adarga/internal/protocol"
+	"github.com/hybridmind1337/adarga/internal/respond"
 	"github.com/hybridmind1337/adarga/internal/store"
 )
 
@@ -40,10 +43,15 @@ type HubOptions struct {
 	ListenAddr        string
 	Token             string
 	ViewerToken       string
+	OperatorTokens    map[string]string
 	Version           string
 	StaleAfter        time.Duration
 	MonitorInterval   time.Duration
 	DiscordWebhookURL string
+	TelegramBotToken  string
+	TelegramChatID    string
+	WebhookURL        string
+	WebhookSecret     string
 	Notifier          notify.Notifier
 	GeoIPASNPath      string
 	GeoIPCountryPath  string
@@ -54,11 +62,13 @@ type HubOptions struct {
 
 // Hub coordinates heartbeats, shared TTL-bounded bans, fleet whitelist,
 // incident aggregation, Dead Man's Switch alerting, remote commands,
+// GeoIP/ASN emergency shield, live SSE streaming, PCAP downloads,
 // and the embedded SOC Web Dashboard across multiple Adarga VPS nodes.
 type Hub struct {
 	listenAddr      string
 	token           string
 	viewerToken     string
+	operators       map[string]string
 	version         string
 	staleAfter      time.Duration
 	monitorInterval time.Duration
@@ -68,6 +78,8 @@ type Hub struct {
 	notifier        notify.Notifier
 	asnDB           *intel.MMDBReader
 	countryDB       *intel.MMDBReader
+	geoShield       *respond.GeoShield
+	sse             *sseBroker
 
 	mu             sync.Mutex
 	nodes          map[string]NodeHeartbeat
@@ -78,6 +90,8 @@ type Hub struct {
 	offlineAlerted map[string]bool
 	audit          []AuditEntry
 	auditSeq       uint64
+	history        []TelemetrySample
+	pcaps          map[string]storedPCAP
 }
 
 // NewHub constructs a Fleet Hub instance. Token is mandatory to prevent
@@ -91,6 +105,7 @@ func NewHub(ctx context.Context, opts HubOptions) (*Hub, error) {
 	h.initHubIntegrations(ctx, opts)
 	h.loadPersistedBans(ctx)
 	h.loadPersistedWhitelistAndAudit(ctx)
+	h.loadPersistedV26State(ctx)
 	return h, nil
 }
 
@@ -116,37 +131,68 @@ func initBaseHub(token string, opts HubOptions) *Hub {
 		logger = slog.Default()
 	}
 
+	ops := make(map[string]string, len(opts.OperatorTokens))
+	for name, tok := range opts.OperatorTokens {
+		if n := sanitizeLogField(name); n != "" && strings.TrimSpace(tok) != "" {
+			ops[n] = strings.TrimSpace(tok)
+		}
+	}
+
 	return &Hub{
 		listenAddr:      addr,
 		token:           token,
 		viewerToken:     strings.TrimSpace(opts.ViewerToken),
+		operators:       ops,
 		version:         opts.Version,
 		staleAfter:      stale,
 		monitorInterval: monInterval,
 		st:              opts.Store,
 		clk:             clk,
 		log:             logger,
+		geoShield:       respond.NewGeoShield(),
+		sse:             newSSEBroker(),
 		nodes:           make(map[string]NodeHeartbeat),
 		bans:            make(map[netip.Prefix]SharedBan),
 		whitelist:       make(map[netip.Prefix]WhitelistEntry),
 		incidents:       make(map[string]SharedIncident),
 		commands:        make(map[string]NodeCommand),
 		offlineAlerted:  make(map[string]bool),
+		pcaps:           make(map[string]storedPCAP),
 	}
 }
 
 func (h *Hub) initHubIntegrations(ctx context.Context, opts HubOptions) {
 	if opts.Notifier != nil {
 		h.notifier = opts.Notifier
-	} else if wh := strings.TrimSpace(opts.DiscordWebhookURL); wh != "" {
-		h.notifier = discord.New(discord.Config{
-			CriticalURL: wh,
-			WarningURL:  wh,
-			InfoURL:     wh,
-			Hostname:    "adarga-fleet-hub",
-			Version:     h.version,
-			Clock:       h.clk,
-		})
+	} else {
+		var sinks []notify.Notifier
+		if wh := strings.TrimSpace(opts.DiscordWebhookURL); wh != "" {
+			sinks = append(sinks, discord.New(discord.Config{
+				CriticalURL: wh,
+				WarningURL:  wh,
+				InfoURL:     wh,
+				Hostname:    "adarga-fleet-hub",
+				Version:     h.version,
+				Clock:       h.clk,
+			}))
+		}
+		if tg := telegram.New(telegram.Config{
+			BotToken: opts.TelegramBotToken,
+			ChatID:   opts.TelegramChatID,
+			Hostname: "adarga-fleet-hub",
+		}); tg != nil {
+			sinks = append(sinks, tg)
+		}
+		if gwh := webhook.New(webhook.Config{
+			URL:      opts.WebhookURL,
+			Secret:   opts.WebhookSecret,
+			Hostname: "adarga-fleet-hub",
+		}); gwh != nil {
+			sinks = append(sinks, gwh)
+		}
+		if len(sinks) > 0 {
+			h.notifier = notify.NewMulti(sinks...)
+		}
 	}
 	if p := strings.TrimSpace(opts.GeoIPASNPath); p != "" {
 		if db, err := intel.OpenMMDB(p); err == nil {
@@ -171,11 +217,16 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", h.handleHealth)
 	mux.HandleFunc("POST /api/v1/sync", h.withAdminAuth(h.handleSync))
 	mux.HandleFunc("GET /api/v1/snapshot", h.withReadAuth(h.handleSnapshot))
+	mux.HandleFunc("GET /api/v1/events", h.withReadAuth(h.handleEvents))
 	mux.HandleFunc("POST /api/v1/bans", h.withAdminAuth(h.handleAddBan))
 	mux.HandleFunc("POST /api/v1/bans/bulk", h.withAdminAuth(h.handleBulkAddBan))
 	mux.HandleFunc("POST /api/v1/bans/remove", h.withAdminAuth(h.handleRemoveBan))
 	mux.HandleFunc("POST /api/v1/whitelist", h.withAdminAuth(h.handleAddWhitelist))
 	mux.HandleFunc("POST /api/v1/whitelist/remove", h.withAdminAuth(h.handleRemoveWhitelist))
+	mux.HandleFunc("POST /api/v1/geoshield", h.withAdminAuth(h.handleSetGeoShield))
+	mux.HandleFunc("POST /api/v1/geoshield/disable", h.withAdminAuth(h.handleDisableGeoShield))
+	mux.HandleFunc("POST /api/v1/pcaps/upload", h.withAdminAuth(h.handleUploadPCAP))
+	mux.HandleFunc("GET /api/v1/pcaps/{id}", h.withReadAuth(h.handleDownloadPCAP))
 	mux.HandleFunc("POST /api/v1/nodes/{name}/command", h.withAdminAuth(h.handleNodeCommand))
 	return mux
 }
@@ -251,7 +302,7 @@ func (h *Hub) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (h *Hub) handleSync(w http.ResponseWriter, r *http.Request) {
+func (h *Hub) handleSync(w http.ResponseWriter, r *http.Request, _ authIdentity) {
 	var req SyncRequest
 	if err := decodeJSONBody(r.Body, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -271,6 +322,7 @@ func (h *Hub) handleSync(w http.ResponseWriter, r *http.Request) {
 	if recovered {
 		h.emitNodeHealthAlert(r.Context(), nodeName, true, now)
 	}
+	h.sse.broadcast("sync", nodeName, now)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -304,9 +356,13 @@ func (h *Hub) ingestSyncLocked(ctx context.Context, req *SyncRequest, nodeName s
 		}
 		h.upsertIncidentLocked(inc)
 	}
+	if len(req.RecentIncidents) > 0 {
+		h.persistIncidentsLocked(ctx)
+	}
 	if changed {
 		h.persistBansLocked(ctx)
 	}
+	h.recordHistoryPointLocked(ctx, now)
 
 	var cmd *NodeCommand
 	if pending, ok := h.commands[nodeName]; ok {
@@ -314,15 +370,20 @@ func (h *Hub) ingestSyncLocked(ctx context.Context, req *SyncRequest, nodeName s
 		cmd = &c
 		delete(h.commands, nodeName)
 	}
+	var geoPtr *respond.GeoShieldPolicy
+	if pol := h.geoShield.Snapshot(now); pol.Active {
+		geoPtr = &pol
+	}
 	return recovered, SyncResponse{
 		Bans:       h.sortedBansLocked(),
 		Whitelist:  h.sortedWhitelistLocked(),
+		GeoShield:  geoPtr,
 		Command:    cmd,
 		ServerTime: now,
 	}
 }
 
-func (h *Hub) handleSnapshot(w http.ResponseWriter, _ *http.Request, role string) {
+func (h *Hub) handleSnapshot(w http.ResponseWriter, _ *http.Request, id authIdentity) {
 	now := h.clk.Now().UTC()
 	h.mu.Lock()
 	h.purgeExpiredLocked(now)
@@ -337,22 +398,28 @@ func (h *Hub) handleSnapshot(w http.ResponseWriter, _ *http.Request, role string
 	incidents := h.sortedIncidentsLocked()
 	wl := h.sortedWhitelistLocked()
 	audit := h.copyAuditLocked()
+	history := h.copyHistoryLocked()
+	pcaps := h.sortedPCAPsLocked()
 	h.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, Snapshot{
 		HubVersion:   h.version,
-		Role:         role,
+		Role:         id.role,
+		Actor:        id.actor,
 		GeoIPEnabled: h.asnDB != nil || h.countryDB != nil,
+		GeoShield:    h.geoShield.Snapshot(now),
 		ServerTime:   now,
 		Nodes:        nodes,
 		Bans:         bans,
 		Incidents:    incidents,
 		Whitelist:    wl,
 		Audit:        audit,
+		History:      history,
+		PCAPs:        pcaps,
 	})
 }
 
-func (h *Hub) handleAddBan(w http.ResponseWriter, r *http.Request) {
+func (h *Hub) handleAddBan(w http.ResponseWriter, r *http.Request, id authIdentity) {
 	var body struct {
 		Prefix     string `json:"prefix"`
 		TTLSeconds int64  `json:"ttl_seconds"`
@@ -378,7 +445,7 @@ func (h *Hub) handleAddBan(w http.ResponseWriter, r *http.Request) {
 		Prefix:     prefix,
 		Direction:  protocol.DirectionIngress,
 		Reason:     reason,
-		SourceNode: "hub-operator",
+		SourceNode: id.actor,
 		CreatedAt:  now,
 		ExpiresAt:  now.Add(ttl),
 	}
@@ -386,27 +453,28 @@ func (h *Hub) handleAddBan(w http.ResponseWriter, r *http.Request) {
 
 	h.mu.Lock()
 	h.purgeExpiredLocked(now)
-	h.upsertBanLocked(ban, "hub-operator", now)
-	h.recordAuditLocked(r.Context(), "fleet_ban", prefix.String(), "hub-operator", fmt.Sprintf("ttl=%s reason=%s", ttl, reason), now)
+	h.upsertBanLocked(ban, id.actor, now)
+	h.recordAuditLocked(r.Context(), "fleet_ban", prefix.String(), id.actor, fmt.Sprintf("ttl=%s reason=%s", ttl, reason), now)
 	h.persistBansLocked(r.Context())
 	h.mu.Unlock()
+	h.sse.broadcast("ban", prefix.String(), now)
 
 	writeJSON(w, http.StatusOK, ban)
 }
 
-func (h *Hub) handleRemoveBan(w http.ResponseWriter, r *http.Request) {
-	h.handleRemovePrefix(w, r, func(ctx context.Context, pfx netip.Prefix, now time.Time) bool {
+func (h *Hub) handleRemoveBan(w http.ResponseWriter, r *http.Request, id authIdentity) {
+	h.handleRemovePrefix(w, r, id, func(ctx context.Context, pfx netip.Prefix, actor string, now time.Time) bool {
 		_, existed := h.bans[pfx]
 		delete(h.bans, pfx)
 		if existed {
-			h.recordAuditLocked(ctx, "fleet_unban", pfx.String(), "hub-operator", "removed from shared fleet banlist", now)
+			h.recordAuditLocked(ctx, "fleet_unban", pfx.String(), actor, "removed from shared fleet banlist", now)
 			h.persistBansLocked(ctx)
 		}
 		return existed
 	})
 }
 
-func (h *Hub) handleNodeCommand(w http.ResponseWriter, r *http.Request) {
+func (h *Hub) handleNodeCommand(w http.ResponseWriter, r *http.Request, id authIdentity) {
 	name := sanitizeLogField(r.PathValue("name"))
 	var body struct {
 		Action string `json:"action"`
@@ -416,7 +484,7 @@ func (h *Hub) handleNodeCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !isValidNodeAction(body.Action) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be panic, resume, notify_test, update, observe_on, or observe_off"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be panic, resume, notify_test, update, observe_on, observe_off, or upload_pcap"})
 		return
 	}
 
@@ -424,12 +492,13 @@ func (h *Hub) handleNodeCommand(w http.ResponseWriter, r *http.Request) {
 	cmd := NodeCommand{
 		Action:   body.Action,
 		IssuedAt: now,
-		IssuedBy: "hub-operator",
+		IssuedBy: id.actor,
 	}
 	h.mu.Lock()
 	h.commands[name] = cmd
-	h.recordAuditLocked(r.Context(), "node_"+body.Action, name, "hub-operator", fmt.Sprintf("queued %s command for %s", body.Action, name), now)
+	h.recordAuditLocked(r.Context(), "node_"+body.Action, name, id.actor, fmt.Sprintf("queued %s command for %s", body.Action, name), now)
 	h.mu.Unlock()
+	h.sse.broadcast("command", name, now)
 
 	writeJSON(w, http.StatusOK, map[string]any{"queued": true, "node": name, "command": cmd})
 }

@@ -16,47 +16,52 @@ import (
 	"github.com/hybridmind1337/adarga/internal/store"
 )
 
-func (h *Hub) authenticateRole(r *http.Request) (string, bool) {
+func (h *Hub) authenticateIdentity(r *http.Request) (authIdentity, bool) {
 	provided := extractBearerToken(r)
 	if provided == "" {
-		return "", false
+		return authIdentity{}, false
 	}
 	if subtle.ConstantTimeCompare([]byte(provided), []byte(h.token)) == 1 {
-		return RoleAdmin, true
+		return authIdentity{role: RoleAdmin, actor: "hub-operator"}, true
+	}
+	for name, tok := range h.operators {
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(tok)) == 1 {
+			return authIdentity{role: RoleAdmin, actor: name}, true
+		}
 	}
 	if h.viewerToken != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(h.viewerToken)) == 1 {
-		return RoleViewer, true
+		return authIdentity{role: RoleViewer, actor: "viewer"}, true
 	}
-	return "", false
+	return authIdentity{}, false
 }
 
-func (h *Hub) withAdminAuth(next http.HandlerFunc) http.HandlerFunc {
+func (h *Hub) withAdminAuth(next func(http.ResponseWriter, *http.Request, authIdentity)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		role, ok := h.authenticateRole(r)
+		id, ok := h.authenticateIdentity(r)
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		if role != RoleAdmin {
+		if id.role != RoleAdmin {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "viewer role is read-only"})
 			return
 		}
-		next(w, r)
+		next(w, r, id)
 	}
 }
 
-func (h *Hub) withReadAuth(next func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
+func (h *Hub) withReadAuth(next func(http.ResponseWriter, *http.Request, authIdentity)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		role, ok := h.authenticateRole(r)
+		id, ok := h.authenticateIdentity(r)
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		next(w, r, role)
+		next(w, r, id)
 	}
 }
 
-func (h *Hub) handleBulkAddBan(w http.ResponseWriter, r *http.Request) {
+func (h *Hub) handleBulkAddBan(w http.ResponseWriter, r *http.Request, id authIdentity) {
 	var body struct {
 		Prefixes   []string `json:"prefixes"`
 		TTLSeconds int64    `json:"ttl_seconds"`
@@ -66,12 +71,8 @@ func (h *Hub) handleBulkAddBan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if len(body.Prefixes) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prefixes must not be empty"})
-		return
-	}
-	if len(body.Prefixes) > MaxBulkBanEntries {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("max %d prefixes per bulk request", MaxBulkBanEntries)})
+	if len(body.Prefixes) == 0 || len(body.Prefixes) > MaxBulkBanEntries {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("prefixes must contain 1..%d entries", MaxBulkBanEntries)})
 		return
 	}
 
@@ -97,28 +98,27 @@ func (h *Hub) handleBulkAddBan(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		ban := SharedBan{
-			Prefix:     pfx,
-			Direction:  protocol.DirectionIngress,
-			Reason:     reason,
-			SourceNode: "hub-operator",
-			CreatedAt:  now,
-			ExpiresAt:  now.Add(ttl),
+			Prefix: pfx, Direction: protocol.DirectionIngress, Reason: reason,
+			SourceNode: id.actor, CreatedAt: now, ExpiresAt: now.Add(ttl),
 		}
 		h.enrichBan(&ban)
-		if h.upsertBanLocked(ban, "hub-operator", now) {
+		if h.upsertBanLocked(ban, id.actor, now) {
 			added++
 		}
 	}
 	if added > 0 {
-		h.recordAuditLocked(r.Context(), "bulk_ban", fmt.Sprintf("%d prefix(es)", added), "hub-operator", reason, now)
+		h.recordAuditLocked(r.Context(), "bulk_ban", fmt.Sprintf("%d prefix(es)", added), id.actor, reason, now)
 		h.persistBansLocked(r.Context())
 	}
 	h.mu.Unlock()
+	if added > 0 {
+		h.sse.broadcast("ban", "bulk", now)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"added": added, "invalid": invalid})
 }
 
-func (h *Hub) handleAddWhitelist(w http.ResponseWriter, r *http.Request) {
+func (h *Hub) handleAddWhitelist(w http.ResponseWriter, r *http.Request, id authIdentity) {
 	var body struct {
 		Prefix string `json:"prefix"`
 		Reason string `json:"reason"`
@@ -141,7 +141,7 @@ func (h *Hub) handleAddWhitelist(w http.ResponseWriter, r *http.Request) {
 	entry := WhitelistEntry{
 		Prefix:  pfx,
 		Reason:  reason,
-		AddedBy: "hub-operator",
+		AddedBy: id.actor,
 		AddedAt: now,
 	}
 
@@ -153,27 +153,28 @@ func (h *Hub) handleAddWhitelist(w http.ResponseWriter, r *http.Request) {
 	}
 	h.whitelist[pfx] = entry
 	delete(h.bans, pfx)
-	h.recordAuditLocked(r.Context(), "whitelist_add", pfx.String(), "hub-operator", reason, now)
+	h.recordAuditLocked(r.Context(), "whitelist_add", pfx.String(), id.actor, reason, now)
 	h.persistWhitelistLocked(r.Context())
 	h.persistBansLocked(r.Context())
 	h.mu.Unlock()
+	h.sse.broadcast("whitelist", pfx.String(), now)
 
 	writeJSON(w, http.StatusOK, entry)
 }
 
-func (h *Hub) handleRemoveWhitelist(w http.ResponseWriter, r *http.Request) {
-	h.handleRemovePrefix(w, r, func(ctx context.Context, pfx netip.Prefix, now time.Time) bool {
+func (h *Hub) handleRemoveWhitelist(w http.ResponseWriter, r *http.Request, id authIdentity) {
+	h.handleRemovePrefix(w, r, id, func(ctx context.Context, pfx netip.Prefix, actor string, now time.Time) bool {
 		_, existed := h.whitelist[pfx]
 		delete(h.whitelist, pfx)
 		if existed {
-			h.recordAuditLocked(ctx, "whitelist_remove", pfx.String(), "hub-operator", "removed from fleet whitelist", now)
+			h.recordAuditLocked(ctx, "whitelist_remove", pfx.String(), actor, "removed from fleet whitelist", now)
 			h.persistWhitelistLocked(ctx)
 		}
 		return existed
 	})
 }
 
-func (h *Hub) handleRemovePrefix(w http.ResponseWriter, r *http.Request, removeLocked func(context.Context, netip.Prefix, time.Time) bool) {
+func (h *Hub) handleRemovePrefix(w http.ResponseWriter, r *http.Request, id authIdentity, removeLocked func(context.Context, netip.Prefix, string, time.Time) bool) {
 	var body struct {
 		Prefix string `json:"prefix"`
 	}
@@ -189,8 +190,11 @@ func (h *Hub) handleRemovePrefix(w http.ResponseWriter, r *http.Request, removeL
 
 	now := h.clk.Now().UTC()
 	h.mu.Lock()
-	existed := removeLocked(r.Context(), pfx, now)
+	existed := removeLocked(r.Context(), pfx, id.actor, now)
 	h.mu.Unlock()
+	if existed {
+		h.sse.broadcast("update", pfx.String(), now)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"removed": existed, "prefix": pfx.String()})
 }
@@ -221,6 +225,9 @@ func (h *Hub) CheckDeadNodes(ctx context.Context) []string {
 
 	for _, name := range newlyOffline {
 		h.emitNodeHealthAlert(ctx, name, false, now)
+	}
+	if len(newlyOffline) > 0 {
+		h.sse.broadcast("node_offline", strings.Join(newlyOffline, ","), now)
 	}
 	return newlyOffline
 }
@@ -423,7 +430,7 @@ func clampBanTTL(ttlSeconds int64) time.Duration {
 
 func isValidNodeAction(action string) bool {
 	switch action {
-	case "panic", "resume", "notify_test", "update", "observe_on", "observe_off":
+	case "panic", "resume", "notify_test", "update", "observe_on", "observe_off", "upload_pcap":
 		return true
 	default:
 		return false
