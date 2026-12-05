@@ -66,7 +66,7 @@ func (e *Engine) handleFinding(ctx context.Context, f detect.Finding) ([]Decisio
 }
 
 func (e *Engine) handlePerSourceFinding(ctx context.Context, inc *incident.Incident, f detect.Finding, now time.Time) ([]Decision, error) {
-	targets := e.planBanTargets(f)
+	targets := e.planBanTargets(f, now)
 	out := make([]Decision, 0, len(targets))
 
 	for _, target := range targets {
@@ -85,12 +85,15 @@ func (e *Engine) handlePerSourceFinding(ctx context.Context, inc *incident.Incid
 
 // planBanTargets normalizes sources (IPv4 /32, IPv6 /64) and consolidates >=
 // defaults.SubnetExpansionMinHosts distinct IPv4 hosts in the same /24 into a /24
-// candidate — NEVER when f.Spoofed is true. Every candidate still passes through Guard.
-func (e *Engine) planBanTargets(f detect.Finding) []plannedTarget {
+// candidate — NEVER when f.Spoofed is true or disableSubnetExpansion is enabled.
+// Proven active game players are skipped on traffic findings so live gameplay is
+// never interrupted by false positives.
+func (e *Engine) planBanTargets(f detect.Finding, now time.Time) []plannedTarget {
 	limit := min(len(f.Sources), defaults.MaxFindingSources)
 	v4By24 := make(map[netip.Prefix][]netip.Prefix)
 	seen := make(map[netip.Prefix]struct{}, limit)
 	var v6Targets []plannedTarget
+	checkPlayerShield := f.Category != detect.CategorySSHBrute && f.Category != detect.CategoryWebBrute
 
 	for _, raw := range f.Sources[:limit] {
 		ip := netx.NormalizeAddr(raw)
@@ -101,6 +104,9 @@ func (e *Engine) planBanTargets(f detect.Finding) []plannedTarget {
 			if _, ok := e.wl.ContainsAddr(ip); ok {
 				continue
 			}
+		}
+		if checkPlayerShield && e.players.IsProtected(ip, now) {
+			continue
 		}
 
 		pfx := BanPrefixForAddr(ip)
@@ -126,7 +132,7 @@ func (e *Engine) planBanTargets(f detect.Finding) []plannedTarget {
 	out := make([]plannedTarget, 0, len(seen))
 	for _, net24 := range net24Keys {
 		hosts := v4By24[net24]
-		if !f.Spoofed && len(hosts) >= defaults.SubnetExpansionMinHosts {
+		if !f.Spoofed && !e.disableSubnetExpansion.Load() && len(hosts) >= defaults.SubnetExpansionMinHosts {
 			out = append(out, plannedTarget{prefix: net24, fallback: hosts})
 			continue
 		}

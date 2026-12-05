@@ -14,6 +14,8 @@ export interface NodeWorkload {
   volumetric_floor_pps: number;
   egress_floor_pps: number;
   protected_ports: number;
+  protected_players?: number;
+  subnet_expansion_disabled?: boolean;
 }
 
 export interface NodeHeartbeat {
@@ -89,7 +91,13 @@ export interface AuditEntry {
 }
 
 export type FleetRole = "admin" | "viewer";
-export type NodeCommandAction = "panic" | "resume" | "notify_test" | "update";
+export type NodeCommandAction =
+  | "panic"
+  | "resume"
+  | "notify_test"
+  | "update"
+  | "observe_on"
+  | "observe_off";
 
 export interface FleetSnapshot {
   hub_version: string;

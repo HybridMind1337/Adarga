@@ -183,7 +183,7 @@ func (a *App) initProtectionPipeline(ctx context.Context, opts Options) error {
 		a.fwBackend = selectFirewallBackend(ctx, a.log)
 	}
 	a.guard = firewall.NewGuard(a.fwBackend, a.wl, extractSSHPorts(a.inv))
-	a.guard.SetGamePorts(discovery.SummarizeWorkloads(a.inv).ProtectedGamePorts())
+	a.syncGameProtection(a.inv)
 	if opts.Config.ObserveOnly || a.fwBackend == nil {
 		a.guard.SetObserveOnly(true)
 	}
@@ -215,6 +215,7 @@ func (a *App) initEngines(ctx context.Context, opts Options) error {
 		a.log.WarnContext(ctx, "startup firewall reconcile warning", "error", recErr)
 	}
 	a.coord = coord
+	a.syncGameProtection(a.inv)
 
 	learner, err := learn.NewEngine(ctx, learn.Options{Store: a.st, Clock: a.clk})
 	if err != nil {
@@ -244,9 +245,18 @@ func (a *App) initEngines(ctx context.Context, opts Options) error {
 func (a *App) initCapture(ctx context.Context, opts Options) error {
 	a.capSrc = opts.CaptureSource
 	if a.capSrc == nil && a.inv.Network.PrimaryInterface != "" {
+		forceGeneric := opts.Config.ForceGenericXDP
+		prof := discovery.SummarizeWorkloads(a.inv)
+		if !forceGeneric && (prof.TotalGameServers > 0 || len(opts.Config.ProtectedPorts) > 0) {
+			if drv, isVirt := capture.IsVirtNICDriver(a.inv.Network.PrimaryInterface); isVirt {
+				forceGeneric = true
+				a.log.InfoContext(ctx, "using generic XDP on paravirtualized NIC game host to avoid NIC RX queue reset",
+					"iface", a.inv.Network.PrimaryInterface, "driver", drv, "game_servers", prof.TotalGameServers)
+			}
+		}
 		opened, capErr := capture.Open(ctx, capture.Options{
 			Interface:       a.inv.Network.PrimaryInterface,
-			ForceGenericXDP: opts.Config.ForceGenericXDP,
+			ForceGenericXDP: forceGeneric,
 			ForceAFPacket:   opts.Config.ForceAFPacket,
 			Clock:           a.clk,
 			Logger:          a.log,
@@ -305,6 +315,7 @@ func (a *App) initOptionalIntegrations(opts Options) {
 		ApplyWhitelistFn: a.applyFleetWhitelist,
 		NotifyTestFn:     a.triggerFleetNotifyTest,
 		UpdateFn:         a.triggerUpdate,
+		SetObserveFn:     a.guard.SetObserveOnly,
 		Coordinator:      a.coord,
 		Clock:            a.clk,
 		Logger:           a.log,
@@ -332,18 +343,41 @@ func (a *App) fleetServicesSnapshot() []fleet.NodeService {
 	return out
 }
 
+func (a *App) syncGameProtection(inv discovery.Inventory) {
+	prof := discovery.SummarizeWorkloads(inv)
+	ports := prof.ProtectedGamePorts()
+	if len(a.cfg.ProtectedPorts) > 0 {
+		ports = append(ports, a.cfg.ProtectedPorts...)
+	}
+	if a.guard != nil {
+		a.guard.SetGamePorts(ports)
+	}
+	if a.coord != nil {
+		a.coord.SetDisableSubnetExpansion(prof.TotalGameServers > 0 || len(a.cfg.ProtectedPorts) > 0 || a.cfg.DisableSubnetExpansion)
+	}
+}
+
 func (a *App) fleetWorkloadSnapshot() *fleet.NodeWorkload {
 	a.invMu.RLock()
 	inv := a.inv
 	a.invMu.RUnlock()
 
 	prof := discovery.SummarizeWorkloads(inv)
+	protectedPorts := len(prof.ProtectedGamePorts()) + len(a.cfg.ProtectedPorts)
+	var protectedPlayers int
+	var noSubnetExp bool
+	if a.coord != nil {
+		protectedPlayers = a.coord.ActiveProtectedPlayers()
+		noSubnetExp = a.coord.SubnetExpansionDisabled()
+	}
 	return &fleet.NodeWorkload{
-		GameServers:        prof.TotalGameServers,
-		ByProtocol:         prof.ByProtocol,
-		VolumetricFloorPPS: prof.VolumetricFloorPPS,
-		EgressFloorPPS:     prof.EgressFloorPPS,
-		ProtectedPorts:     len(prof.ProtectedGamePorts()),
+		GameServers:             prof.TotalGameServers,
+		ByProtocol:              prof.ByProtocol,
+		VolumetricFloorPPS:      prof.VolumetricFloorPPS,
+		EgressFloorPPS:          prof.EgressFloorPPS,
+		ProtectedPorts:          protectedPorts,
+		ProtectedPlayers:        protectedPlayers,
+		SubnetExpansionDisabled: noSubnetExp,
 	}
 }
 

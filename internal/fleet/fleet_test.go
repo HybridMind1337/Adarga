@@ -187,6 +187,7 @@ func TestFleetHubV23RBACDeadMansSwitchWhitelistBulkBanAndSync(t *testing.T) {
 		odinWLCount     int
 		odinNotifyTests int
 		odinUpdates     int
+		odinObserve     bool
 	)
 	attacker := netip.MustParsePrefix("198.51.100.42/32")
 	thorCoord.bans[attacker] = respond.BanRecord{
@@ -232,6 +233,7 @@ func TestFleetHubV23RBACDeadMansSwitchWhitelistBulkBanAndSync(t *testing.T) {
 		},
 		NotifyTestFn: func(_ context.Context) error { odinNotifyTests++; return nil },
 		UpdateFn:     func(_ context.Context) (string, error) { odinUpdates++; return "updated", nil },
+		SetObserveFn: func(v bool) { odinObserve = v },
 	})
 
 	if syncErr := thorClient.SyncOnce(ctx); syncErr != nil {
@@ -259,6 +261,21 @@ func TestFleetHubV23RBACDeadMansSwitchWhitelistBulkBanAndSync(t *testing.T) {
 	}
 	if odinNotifyTests != 1 || odinUpdates != 1 {
 		t.Fatalf("expected notify_test=1 update=1, got %d/%d", odinNotifyTests, odinUpdates)
+	}
+
+	doAdminPOST("/api/v1/nodes/Odin/command", `{"action":"observe_on"}`)
+	if syncErr := odinClient.SyncOnce(ctx); syncErr != nil {
+		t.Fatalf("Odin observe_on SyncOnce: %v", syncErr)
+	}
+	if !odinObserve {
+		t.Fatal("expected observe_on command to enable observe-only mode on Odin")
+	}
+	doAdminPOST("/api/v1/nodes/Odin/command", `{"action":"observe_off"}`)
+	if syncErr := odinClient.SyncOnce(ctx); syncErr != nil {
+		t.Fatalf("Odin observe_off SyncOnce: %v", syncErr)
+	}
+	if odinObserve {
+		t.Fatal("expected observe_off command to disable observe-only mode on Odin")
 	}
 
 	// 6. Dead Man's Switch offline alert + recovery alert.

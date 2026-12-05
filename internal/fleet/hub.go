@@ -416,7 +416,7 @@ func (h *Hub) handleNodeCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !isValidNodeAction(body.Action) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be panic, resume, notify_test, or update"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action must be panic, resume, notify_test, update, observe_on, or observe_off"})
 		return
 	}
 

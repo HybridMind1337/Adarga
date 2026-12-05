@@ -46,20 +46,22 @@ type FleetConfig struct {
 
 // Config captures minimal operator-supplied settings with zero mandatory tuning knobs.
 type Config struct {
-	StorePath        string           `json:"store_path,omitempty"`
-	SocketPath       string           `json:"socket_path,omitempty"`
-	MetricsAddr      string           `json:"metrics_addr,omitempty"`
-	ForensicsDir     string           `json:"forensics_dir,omitempty"`
-	ReleaseURL       string           `json:"release_url,omitempty"`
-	AbuseIPDBAPIKey  string           `json:"abuseipdb_api_key,omitempty"`
-	GeoIPASNPath     string           `json:"geoip_asn_path,omitempty"`
-	GeoIPCountryPath string           `json:"geoip_country_path,omitempty"`
-	ForceGenericXDP  bool             `json:"force_generic_xdp,omitempty"`
-	ForceAFPacket    bool             `json:"force_af_packet,omitempty"`
-	ObserveOnly      bool             `json:"observe_only,omitempty"`
-	Discord          DiscordConfig    `json:"discord"`
-	Cloudflare       CloudflareConfig `json:"cloudflare"`
-	Fleet            FleetConfig      `json:"fleet"`
+	StorePath              string           `json:"store_path,omitempty"`
+	SocketPath             string           `json:"socket_path,omitempty"`
+	MetricsAddr            string           `json:"metrics_addr,omitempty"`
+	ForensicsDir           string           `json:"forensics_dir,omitempty"`
+	ReleaseURL             string           `json:"release_url,omitempty"`
+	AbuseIPDBAPIKey        string           `json:"abuseipdb_api_key,omitempty"`
+	GeoIPASNPath           string           `json:"geoip_asn_path,omitempty"`
+	GeoIPCountryPath       string           `json:"geoip_country_path,omitempty"`
+	ProtectedPorts         []uint16         `json:"protected_ports,omitempty"`
+	DisableSubnetExpansion bool             `json:"disable_subnet_expansion,omitempty"`
+	ForceGenericXDP        bool             `json:"force_generic_xdp,omitempty"`
+	ForceAFPacket          bool             `json:"force_af_packet,omitempty"`
+	ObserveOnly            bool             `json:"observe_only,omitempty"`
+	Discord                DiscordConfig    `json:"discord"`
+	Cloudflare             CloudflareConfig `json:"cloudflare"`
+	Fleet                  FleetConfig      `json:"fleet"`
 }
 
 // Default returns a zero-config Config populated with safe Linux defaults.

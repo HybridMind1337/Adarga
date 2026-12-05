@@ -69,11 +69,13 @@ type NodeService struct {
 // NodeWorkload reports how many game servers Adarga auto-discovered on a VPS
 // and the dynamically scaled ingress/egress PPS protection floors derived from them.
 type NodeWorkload struct {
-	GameServers        int            `json:"game_servers"`
-	ByProtocol         map[string]int `json:"by_protocol,omitempty"`
-	VolumetricFloorPPS float64        `json:"volumetric_floor_pps"`
-	EgressFloorPPS     float64        `json:"egress_floor_pps"`
-	ProtectedPorts     int            `json:"protected_ports"`
+	GameServers             int            `json:"game_servers"`
+	ByProtocol              map[string]int `json:"by_protocol,omitempty"`
+	VolumetricFloorPPS      float64        `json:"volumetric_floor_pps"`
+	EgressFloorPPS          float64        `json:"egress_floor_pps"`
+	ProtectedPorts          int            `json:"protected_ports"`
+	ProtectedPlayers        int            `json:"protected_players"`
+	SubnetExpansionDisabled bool           `json:"subnet_expansion_disabled"`
 }
 
 // NodeHeartbeat reports live health, capture/firewall state, discovered services,

@@ -7,6 +7,7 @@ import {
   Bell,
   Box,
   Cpu,
+  Eye,
   Flame,
   Gauge,
   Network,
@@ -186,15 +187,22 @@ export function NodeDrawer({
           {/* Auto-Scaled Game Workload Profile */}
           {node.workload && (
             <div className="rounded-lg border border-hairline bg-surface-2 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
                   <ShieldCheck className="h-3.5 w-3.5 text-semantic-success" />
                   Auto-Scaled Workload Protection
                 </span>
-                <span className="rounded-full border border-hairline-strong bg-surface-3 px-2 py-0.5 font-mono text-[10px] text-ink-secondary tabular-nums">
-                  {node.workload.game_servers} game server
-                  {node.workload.game_servers === 1 ? "" : "s"}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {node.workload.subnet_expansion_disabled && (
+                    <span className="rounded-full border border-semantic-success/30 bg-semantic-success/10 px-2 py-0.5 font-mono text-[10px] text-semantic-success">
+                      CGNAT-SAFE (/32)
+                    </span>
+                  )}
+                  <span className="rounded-full border border-hairline-strong bg-surface-3 px-2 py-0.5 font-mono text-[10px] text-ink-secondary tabular-nums">
+                    {node.workload.game_servers} game server
+                    {node.workload.game_servers === 1 ? "" : "s"}
+                  </span>
+                </div>
               </div>
 
               {node.workload.by_protocol &&
@@ -213,7 +221,7 @@ export function NodeDrawer({
                   </div>
                 )}
 
-              <div className="grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
+              <div className="grid grid-cols-2 gap-2 font-mono text-[11px] tabular-nums sm:grid-cols-4">
                 <div className="rounded border border-hairline bg-surface-1 px-2.5 py-1.5">
                   <div className="text-[10px] text-ink-quaternary">INGRESS FLOOR</div>
                   <div className="text-ink">
@@ -229,6 +237,12 @@ export function NodeDrawer({
                 <div className="rounded border border-hairline bg-surface-1 px-2.5 py-1.5">
                   <div className="text-[10px] text-ink-quaternary">SAFE PORTS</div>
                   <div className="text-ink">{node.workload.protected_ports}</div>
+                </div>
+                <div className="rounded border border-hairline bg-surface-1 px-2.5 py-1.5">
+                  <div className="text-[10px] text-ink-quaternary">PLAYER SHIELD</div>
+                  <div className="text-semantic-success">
+                    {node.workload.protected_players ?? 0}
+                  </div>
                 </div>
               </div>
             </div>
@@ -282,7 +296,31 @@ export function NodeDrawer({
                   </span>
                 )}
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCommand(node, node.observe_only ? "observe_off" : "observe_on")
+                  }
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                    node.observe_only
+                      ? "border-semantic-success/40 bg-semantic-success/15 text-semantic-success hover:bg-semantic-success/25"
+                      : "border-semantic-warning/35 bg-semantic-warning/10 text-semantic-warning hover:bg-semantic-warning/20"
+                  }`}
+                >
+                  {node.observe_only ? (
+                    <>
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Enable Active
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="h-3.5 w-3.5" />
+                      Observe-Only
+                    </>
+                  )}
+                </button>
+
                 <button
                   type="button"
                   onClick={() =>

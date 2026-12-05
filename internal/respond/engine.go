@@ -60,11 +60,13 @@ type Engine struct {
 	alerts    AlertSink
 	banBudget *ratelimit.Limiter
 	offenses  lru.Store[netip.Prefix, offenseHistory]
+	players   *PlayerShield
 
-	disabled  atomic.Bool
-	mu        sync.Mutex
-	incidents map[string]*incident.Incident
-	seq       atomic.Uint64
+	disabled               atomic.Bool
+	disableSubnetExpansion atomic.Bool
+	mu                     sync.Mutex
+	incidents              map[string]*incident.Incident
+	seq                    atomic.Uint64
 }
 
 // NewEngine constructs a Coordinator Engine with injected dependencies.
@@ -104,12 +106,35 @@ func NewEngine(opts Options) (*Engine, error) {
 		alerts:    opts.Alerts,
 		banBudget: budget,
 		offenses:  offenses,
+		players:   NewPlayerShield(),
 		incidents: make(map[string]*incident.Incident),
 	}, nil
 }
 
 // IsDisabled reports whether mitigation is persistently disabled after `adarga panic`.
 func (e *Engine) IsDisabled() bool { return e.disabled.Load() }
+
+// SetDisableSubnetExpansion disables automatic IPv4 /32 -> /24 consolidation
+// (recommended on game server hosts to prevent collateral bans across CGNAT ISPs).
+func (e *Engine) SetDisableSubnetExpansion(v bool) { e.disableSubnetExpansion.Store(v) }
+
+// SubnetExpansionDisabled reports whether automatic /24 subnet expansion is disabled.
+func (e *Engine) SubnetExpansionDisabled() bool { return e.disableSubnetExpansion.Load() }
+
+// ObserveActivePlayer records clean normal-rate gameplay for ip in the Active Player Shield.
+func (e *Engine) ObserveActivePlayer(ip netip.Addr, now time.Time, instant bool) {
+	e.players.ObserveClean(ip, now, instant)
+}
+
+// RevokeActivePlayer immediately revokes player shield immunity for an offending IP.
+func (e *Engine) RevokeActivePlayer(ip netip.Addr) {
+	e.players.Revoke(ip)
+}
+
+// ActiveProtectedPlayers returns the number of currently tracked active game players.
+func (e *Engine) ActiveProtectedPlayers() int {
+	return e.players.ActiveCount()
+}
 
 // Handle evaluates findings against the 0..5 escalation ladder and executes
 // guarded mitigations while persisting full explainability decisions.

@@ -16,6 +16,7 @@ import (
 	"github.com/hybridmind1337/adarga/internal/metrics"
 	"github.com/hybridmind1337/adarga/internal/notify"
 	"github.com/hybridmind1337/adarga/internal/protocol"
+	"github.com/hybridmind1337/adarga/internal/respond"
 )
 
 const (
@@ -90,7 +91,7 @@ func (a *App) runDiscoveryWatch(ctx context.Context) error {
 				a.inv = delta.Snapshot
 				a.invMu.Unlock()
 				a.guard.SetSSHPorts(extractSSHPorts(delta.Snapshot))
-				a.guard.SetGamePorts(discovery.SummarizeWorkloads(delta.Snapshot).ProtectedGamePorts())
+				a.syncGameProtection(delta.Snapshot)
 				a.intelEng.SetLocalSubnets(delta.Snapshot.Network.LocalSubnets)
 				if err := a.wl.SeedFromInventory(ctx, delta.Snapshot); err != nil {
 					a.log.WarnContext(ctx, "failed to refresh whitelist from inventory delta", "error", err)
@@ -184,6 +185,8 @@ func (a *App) evaluateTick(ctx context.Context) {
 	a.samples = nil
 	a.sampMu.Unlock()
 
+	a.observeActiveGamePlayers(inv, traffic, now)
+
 	snap := detect.Snapshot{
 		At:        now,
 		Traffic:   traffic,
@@ -219,6 +222,36 @@ func (a *App) evaluateTick(ctx context.Context) {
 	a.handleCloudflareEscalation(ctx, allFindings, now)
 
 	a.publishMetrics(ctx, traffic)
+}
+
+func (a *App) observeActiveGamePlayers(inv discovery.Inventory, traffic metrics.Snapshot, now time.Time) {
+	if a.coord == nil || len(traffic.TopTalkers) == 0 {
+		return
+	}
+	prof := discovery.SummarizeWorkloads(inv)
+	manualPorts := make(map[uint16]struct{}, len(a.cfg.ProtectedPorts))
+	for _, p := range a.cfg.ProtectedPorts {
+		manualPorts[p] = struct{}{}
+	}
+	for i := range traffic.TopTalkers {
+		t := &traffic.TopTalkers[i]
+		if t.Direction != protocol.DirectionIngress || !t.SrcIP.IsValid() {
+			continue
+		}
+		_, isManual := manualPorts[t.DstPort]
+		isUDPGame := t.Transport == protocol.TransportUDP && (prof.IsGameUDPPort(t.DstPort) || isManual)
+		isTCPGame := t.Transport == protocol.TransportTCP && (prof.IsGameTCPPort(t.DstPort) || isManual)
+		if !isUDPGame && !isTCPGame {
+			continue
+		}
+		if t.Packets >= uint64(defaults.MinSingleIPFloodPPS) {
+			a.coord.RevokeActivePlayer(t.SrcIP)
+			continue
+		}
+		if t.Packets >= 1 && t.Packets <= respond.MaxLegitPlayerPPS {
+			a.coord.ObserveActivePlayer(t.SrcIP, now, isTCPGame)
+		}
+	}
 }
 
 func hasConfidentFinding(findings []detect.Finding) bool {

@@ -422,7 +422,7 @@ func clampBanTTL(ttlSeconds int64) time.Duration {
 
 func isValidNodeAction(action string) bool {
 	switch action {
-	case "panic", "resume", "notify_test", "update":
+	case "panic", "resume", "notify_test", "update", "observe_on", "observe_off":
 		return true
 	default:
 		return false

@@ -5,6 +5,9 @@
   "forensics_dir": "/var/lib/adarga/pcaps",
   "geoip_asn_path": "",
   "geoip_country_path": "",
+  "protected_ports": [],
+  "disable_subnet_expansion": false,
+  "observe_only": false,
   "discord": {
     "critical_url": "",
     "warning_url": "",

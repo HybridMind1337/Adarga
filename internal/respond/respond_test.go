@@ -357,3 +357,88 @@ func TestIPv6Minimum64AndSubnetExpansionGuards(t *testing.T) {
 		t.Fatalf("spoofed finding got (%+v, %v), want LevelShield with zero IP bans", spoofDecs, err)
 	}
 }
+
+func TestPlayerShieldAndDisableSubnetExpansionProtectGamePlayers(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	clk := clock.NewManual(time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), 1000)
+	wl, err := whitelist.New(ctx, nil, clk)
+	if err != nil {
+		t.Fatalf("whitelist.New: %v", err)
+	}
+	if seedErr := wl.SeedFromInventory(ctx, discovery.Inventory{
+		ActiveAdminIPs: []discovery.AdminSession{{IP: netip.MustParseAddr("192.0.2.1")}},
+	}); seedErr != nil {
+		t.Fatalf("SeedFromInventory: %v", seedErr)
+	}
+
+	be := newMemBackend()
+	guard := firewall.NewGuard(be, wl, []uint16{22})
+	if baseErr := guard.EnsureBase(ctx); baseErr != nil {
+		t.Fatalf("EnsureBase: %v", baseErr)
+	}
+	eng, err := respond.NewEngine(respond.Options{Guard: guard, Whitelist: wl, Clock: clk})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.SetDisableSubnetExpansion(true)
+
+	// 1. Proven active game player IP is shielded from traffic-detector bans.
+	playerIP := netip.MustParseAddr("198.51.100.20")
+	eng.ObserveActivePlayer(playerIP, clk.Now(), true)
+
+	// 2. Four attackers in the same CGNAT /24 plus the active player IP:
+	//    - playerIP MUST NOT be banned.
+	//    - The 4 attackers MUST stay /32 (NO /24 subnet expansion!).
+	decs, err := eng.Handle(ctx, []detect.Finding{{
+		Detector:  "net_udp_flood",
+		Category:  detect.CategoryUDPFlood,
+		Severity:  detect.SeverityCritical,
+		ServiceID: "udp:27015",
+		DstPort:   27015,
+		Transport: protocol.TransportUDP,
+		Direction: protocol.DirectionIngress,
+		Sources: []netip.Addr{
+			playerIP,
+			netip.MustParseAddr("198.51.100.31"),
+			netip.MustParseAddr("198.51.100.32"),
+			netip.MustParseAddr("198.51.100.33"),
+			netip.MustParseAddr("198.51.100.34"),
+		},
+		Evidence:  detect.Evidence{Confidence: 1.0, Summary: "high-rate attacker IPs"},
+		Timestamp: clk.Now(),
+	}})
+	if err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if len(decs) != 4 {
+		t.Fatalf("expected exactly 4 /32 bans (skipping proven player and disabling /24), got %d: %+v", len(decs), decs)
+	}
+	for _, d := range decs {
+		if d.Target == "198.51.100.20/32" {
+			t.Fatalf("proven active player was banned: %+v", d)
+		}
+		if d.Target == "198.51.100.0/24" {
+			t.Fatalf("CGNAT /24 expansion occurred despite DisableSubnetExpansion=true: %+v", d)
+		}
+	}
+
+	// 3. Revoking player shield (e.g. if player begins flooding) allows banning that IP.
+	eng.RevokeActivePlayer(playerIP)
+	decs2, err := eng.Handle(ctx, []detect.Finding{{
+		Detector:  "net_udp_flood",
+		Category:  detect.CategoryUDPFlood,
+		Severity:  detect.SeverityCritical,
+		ServiceID: "udp:27015",
+		DstPort:   27015,
+		Transport: protocol.TransportUDP,
+		Direction: protocol.DirectionIngress,
+		Sources:   []netip.Addr{playerIP},
+		Evidence:  detect.Evidence{Confidence: 1.0, Summary: "revoked player flooding"},
+		Timestamp: clk.Now(),
+	}})
+	if err != nil || len(decs2) != 1 || decs2[0].Target != "198.51.100.20/32" {
+		t.Fatalf("expected revoked IP to be bannable, got (%+v, %v)", decs2, err)
+	}
+}

@@ -40,6 +40,7 @@ type ClientOptions struct {
 	ApplyWhitelistFn func(context.Context, []WhitelistEntry) error
 	NotifyTestFn     func(context.Context) error
 	UpdateFn         func(context.Context) (string, error)
+	SetObserveFn     func(bool)
 	Coordinator      respond.Coordinator
 	Clock            clock.Clock
 	Logger           *slog.Logger
@@ -65,6 +66,7 @@ type Client struct {
 	applyWhitelistFn func(context.Context, []WhitelistEntry) error
 	notifyTestFn     func(context.Context) error
 	updateFn         func(context.Context) (string, error)
+	setObserveFn     func(bool)
 	coord            respond.Coordinator
 	clk              clock.Clock
 	log              *slog.Logger
@@ -113,6 +115,7 @@ func NewClient(opts ClientOptions) *Client {
 		applyWhitelistFn: opts.ApplyWhitelistFn,
 		notifyTestFn:     opts.NotifyTestFn,
 		updateFn:         opts.UpdateFn,
+		setObserveFn:     opts.SetObserveFn,
 		coord:            opts.Coordinator,
 		clk:              clk,
 		log:              logger,
@@ -280,6 +283,16 @@ func (c *Client) applyCommand(ctx context.Context, cmd *NodeCommand) {
 			} else {
 				c.log.InfoContext(ctx, "fleet update command result", "status", msg)
 			}
+		}
+	case "observe_on":
+		if c.setObserveFn != nil {
+			c.setObserveFn(true)
+			c.log.InfoContext(ctx, "fleet command switched node into observe-only mode")
+		}
+	case "observe_off":
+		if c.setObserveFn != nil {
+			c.setObserveFn(false)
+			c.log.InfoContext(ctx, "fleet command switched node into active protection mode")
 		}
 	}
 }
