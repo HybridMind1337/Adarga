@@ -31,6 +31,7 @@ import (
 	"github.com/hybridmind1337/adarga/internal/notify/webhook"
 	"github.com/hybridmind1337/adarga/internal/protocol"
 	"github.com/hybridmind1337/adarga/internal/respond"
+	"github.com/hybridmind1337/adarga/internal/signature"
 	"github.com/hybridmind1337/adarga/internal/store"
 	"github.com/hybridmind1337/adarga/internal/updater"
 	"github.com/hybridmind1337/adarga/internal/whitelist"
@@ -56,38 +57,44 @@ type App struct {
 	log       *slog.Logger
 	startedAt time.Time
 
-	st        *store.Store
-	disc      discovery.Discoverer
-	wl        *whitelist.List
-	fwBackend firewall.Backend
-	guard     *firewall.Guard
-	capSrc    capture.Source
-	collector *metrics.Collector
-	learner   *learn.StoreEngine
-	detectors []detect.Detector
-	coord     *respond.Engine
-	intelEng  *intel.Engine
-	recorder  *forensics.Recorder
-	incRepo   *forensics.IncidentRepository
-	notifier  notify.Notifier
-	disp      *notify.Dispatcher
-	control   *api.ControlServer
-	metricsS  *api.MetricsServer
-	upd       *updater.Client
-	cfEsc     *respond.CloudflareEscalator
-	journal   *detlog.JournaldStream
-	sshDet    *detlog.SSHDetector
-	fleetCli  *fleet.Client
-	geoShield *respond.GeoShield
+	st           *store.Store
+	disc         discovery.Discoverer
+	wl           *whitelist.List
+	fwBackend    firewall.Backend
+	guard        *firewall.Guard
+	capSrc       capture.Source
+	collector    *metrics.Collector
+	learner      *learn.StoreEngine
+	detectors    []detect.Detector
+	coord        *respond.Engine
+	intelEng     *intel.Engine
+	recorder     *forensics.Recorder
+	incRepo      *forensics.IncidentRepository
+	notifier     notify.Notifier
+	disp         *notify.Dispatcher
+	control      *api.ControlServer
+	metricsS     *api.MetricsServer
+	upd          *updater.Client
+	cfEsc        *respond.CloudflareEscalator
+	journal      *detlog.JournaldStream
+	sshDet       *detlog.SSHDetector
+	fleetCli     *fleet.Client
+	geoShield    *respond.GeoShield
+	sigExtractor *signature.StatisticalExtractor
 
-	invMu      sync.RWMutex
-	inv        discovery.Inventory
-	host       notify.HostMeta
-	samples    []capture.PacketSample
-	sampMu     sync.Mutex
-	incMu      sync.Mutex
-	recentIncs []fleet.SharedIncident
-	incSeq     uint64
+	invMu        sync.RWMutex
+	inv          discovery.Inventory
+	workloadProf discovery.WorkloadProfile
+	manualPorts  map[uint16]struct{}
+	host         notify.HostMeta
+	samples      []capture.PacketSample
+	baseSamples  []capture.PacketSample
+	sampMu       sync.Mutex
+	incMu        sync.Mutex
+	recentIncs   []fleet.SharedIncident
+	notifiedIncs map[string]struct{}
+	dumpedPCAPs  map[string]struct{}
+	incSeq       uint64
 }
 
 // New constructs and initializes the entire Adarga daemon runtime graph.
@@ -121,16 +128,26 @@ func initBaseApp(opts Options) *App {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	manualPorts := make(map[uint16]struct{}, len(opts.Config.ProtectedPorts))
+	for _, p := range opts.Config.ProtectedPorts {
+		if p > 0 {
+			manualPorts[p] = struct{}{}
+		}
+	}
 	return &App{
-		version:   opts.Version,
-		cfg:       opts.Config,
-		clk:       clk,
-		log:       logger,
-		startedAt: clk.Now().UTC(),
-		detectors: instantiateDetectors(),
-		recorder:  forensics.NewRecorder(forensics.Options{OutputDir: opts.Config.ForensicsDir}),
-		metricsS:  api.NewMetricsServer(opts.Config.MetricsAddr),
-		geoShield: respond.NewGeoShield(),
+		version:      opts.Version,
+		cfg:          opts.Config,
+		clk:          clk,
+		log:          logger,
+		startedAt:    clk.Now().UTC(),
+		detectors:    instantiateDetectors(),
+		recorder:     forensics.NewRecorder(forensics.Options{OutputDir: opts.Config.ForensicsDir}),
+		metricsS:     api.NewMetricsServer(opts.Config.MetricsAddr),
+		geoShield:    respond.NewGeoShield(),
+		sigExtractor: signature.NewExtractor(),
+		manualPorts:  manualPorts,
+		notifiedIncs: make(map[string]struct{}),
+		dumpedPCAPs:  make(map[string]struct{}),
 	}
 }
 
@@ -367,6 +384,10 @@ func (a *App) fleetServicesSnapshot() []fleet.NodeService {
 
 func (a *App) syncGameProtection(inv discovery.Inventory) {
 	prof := discovery.SummarizeWorkloads(inv)
+	a.invMu.Lock()
+	a.workloadProf = prof
+	a.invMu.Unlock()
+
 	ports := prof.ProtectedGamePorts()
 	if len(a.cfg.ProtectedPorts) > 0 {
 		ports = append(ports, a.cfg.ProtectedPorts...)

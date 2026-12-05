@@ -25,6 +25,11 @@ const (
 	// IntelMinValidEntries guards against poisoned or truncated upstream responses
 	// (e.g. an HTML error page returning HTTP 200) wiping a valid cached feed.
 	IntelMinValidEntries = 10
+
+	// MinIntelTalkerPPS is the minimum ingress packet rate required before an IP
+	// matching Spamhaus DROP or FireHOL level1 triggers automatic mitigation,
+	// avoiding alert noise from single-packet background internet scans.
+	MinIntelTalkerPPS uint64 = 50
 )
 
 // BogonPrefixes returns standard IANA unroutable IPv4/IPv6 bogon CIDR blocks

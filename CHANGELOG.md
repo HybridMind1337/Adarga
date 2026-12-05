@@ -2,6 +2,18 @@
 
 All notable changes to **Adarga** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [v2.7.0] - 2026-12-05
+
+### Added
+- **End-to-End Automated Forensics & Live Alerts (`internal/app/pipeline_v27.go`):** Confirmed `High`/`Critical` incidents now automatically record Wireshark `.pcap` dumps via `forensics.Recorder`, persist full TTD/TTM timelines to `forensics.IncidentRepository` (`adarga incidents`), auto-upload `<= 2 MiB` PCAPs to the Fleet Hub, and emit batched ban summaries + GeoIP-enriched incident alerts across Discord Components V2, Telegram, and HMAC-SHA256 Webhooks.
+- **Auto XDP Statistical Signature Synthesis:** Wired `signature.StatisticalExtractor` with a bounded 512-sample clean baseline ring directly into `evaluateTick` to automatically synthesize and install narrow `offset + value + mask` XDP drop filters (`>= 80%` recall, `<= 1%` FP) for unknown/spoofed UDP floods.
+- **Active Threat-Intel Enforcement (Spamhaus DROP / FireHOL):** High-rate ingress talkers (`>= 50 PPS`) matching Spamhaus DROP or FireHOL level1 now generate high-confidence mitigation findings while always respecting whitelists, local subnets, and Active Player Shield.
+- **Fleet-Wide Bulk Controls & Audio Alert Chime:** Added `POST /api/v1/nodes/all/command` (`Observe All`, `Active All`, `Update All`) and an optional Web Audio critical-incident alert chime toggle in the SOC Web Dashboard.
+- **Kernel Sysctl Auto-Tuner (`adarga doctor --apply-sysctl`):** Writes `/etc/sysctl.d/99-adarga.conf` and applies production DDoS, SYNPROXY, conntrack (`262144`), and game-server socket buffer tuning in one command on Linux.
+
+### Changed
+- **Hot-Path Allocation Removal:** Cached `discovery.WorkloadProfile` and `protected_ports` on inventory delta instead of recomputing per 1-second tick in `observeActiveGamePlayers`.
+
 ## [v2.6.0] - 2026-12-05
 
 ### Added

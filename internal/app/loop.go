@@ -213,21 +213,36 @@ func (a *App) evaluateTick(ctx context.Context) {
 			allFindings = append(allFindings, a.sshDet.IngestLines(jLines, now)...)
 		}
 	}
+	allFindings = append(allFindings, a.evaluateThreatIntelTalkers(traffic, now)...)
 
 	confirmedAttack := hasConfidentFinding(allFindings)
 	a.observeTrafficBaselines(traffic, now, confirmedAttack)
+	a.recordBaselineSamples(samples, confirmedAttack)
 
 	if len(allFindings) > 0 {
-		a.recordFleetIncidents(allFindings, now)
-		a.applyGameQueryXDPFilters(ctx, allFindings, samples)
-		if _, err := a.coord.Handle(ctx, allFindings); err != nil {
-			a.log.WarnContext(ctx, "response coordinator error", "error", err)
-		}
+		a.handleTickFindings(ctx, allFindings, samples, traffic, now)
 	}
 	a.enforceGeoShield(ctx, traffic, now)
 	a.handleCloudflareEscalation(ctx, allFindings, now)
 
 	a.publishMetrics(ctx, traffic)
+}
+
+func (a *App) handleTickFindings(
+	ctx context.Context,
+	findings []detect.Finding,
+	samples []capture.PacketSample,
+	traffic metrics.Snapshot,
+	now time.Time,
+) {
+	a.recordFleetIncidents(findings, now)
+	a.applyGameQueryXDPFilters(ctx, findings, samples)
+	a.applyStatisticalXDPSignatures(ctx, findings, samples)
+	decs, err := a.coord.Handle(ctx, findings)
+	if err != nil {
+		a.log.WarnContext(ctx, "response coordinator error", "error", err)
+	}
+	a.emitMitigationAlertsAndForensics(ctx, findings, decs, traffic, now)
 }
 
 func (a *App) applyGameQueryXDPFilters(ctx context.Context, findings []detect.Finding, samples []capture.PacketSample) {
@@ -335,21 +350,20 @@ func (a *App) readLatestForensicsPCAP(_ context.Context) (filename string, data 
 	return chosen, raw, nil
 }
 
-func (a *App) observeActiveGamePlayers(inv discovery.Inventory, traffic metrics.Snapshot, now time.Time) {
+func (a *App) observeActiveGamePlayers(_ discovery.Inventory, traffic metrics.Snapshot, now time.Time) {
 	if a.coord == nil || len(traffic.TopTalkers) == 0 {
 		return
 	}
-	prof := discovery.SummarizeWorkloads(inv)
-	manualPorts := make(map[uint16]struct{}, len(a.cfg.ProtectedPorts))
-	for _, p := range a.cfg.ProtectedPorts {
-		manualPorts[p] = struct{}{}
-	}
+	a.invMu.RLock()
+	prof := a.workloadProf
+	a.invMu.RUnlock()
+
 	for i := range traffic.TopTalkers {
 		t := &traffic.TopTalkers[i]
 		if t.Direction != protocol.DirectionIngress || !t.SrcIP.IsValid() {
 			continue
 		}
-		_, isManual := manualPorts[t.DstPort]
+		_, isManual := a.manualPorts[t.DstPort]
 		isUDPGame := t.Transport == protocol.TransportUDP && (prof.IsGameUDPPort(t.DstPort) || isManual)
 		isTCPGame := t.Transport == protocol.TransportTCP && (prof.IsGameTCPPort(t.DstPort) || isManual)
 		if !isUDPGame && !isTCPGame {

@@ -22,10 +22,17 @@ type doctorCheck struct {
 
 func newDoctorCmd(out io.Writer) *cobra.Command {
 	var cfgPath string
+	var applySysctl bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Diagnose kernel, sysctl, conntrack, XDP, firewall, whitelist, and config readiness",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if applySysctl {
+				if err := applyRecommendedSysctl(cmd.Context(), out); err != nil {
+					return err
+				}
+			}
+
 			cfg, err := config.Load(cfgPath)
 			if err != nil {
 				return err
@@ -65,6 +72,7 @@ func newDoctorCmd(out io.Writer) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&cfgPath, "config", config.DefaultConfigPath, "path to Adarga config file")
+	cmd.Flags().BoolVar(&applySysctl, "apply-sysctl", false, "write /etc/sysctl.d/99-adarga.conf and apply recommended DDoS & game-server kernel sysctl tuning (Linux root)")
 	return cmd
 }
 

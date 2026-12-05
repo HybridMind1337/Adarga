@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   AlertCircle,
+  ArrowUpCircle,
   CheckCircle2,
   Command,
   Eye,
@@ -19,6 +20,8 @@ import {
   ShieldBan,
   ShieldCheck,
   Terminal,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { AdargaMark } from "@/components/AdargaMark";
 import { AuthGate } from "@/components/AuthGate";
@@ -75,7 +78,9 @@ export default function FleetDashboardPage() {
   const [authError, setAuthError] = useState("");
   const [degraded, setDegraded] = useState(false);
   const [sseLive, setSseLive] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const lastIncidentIdRef = useRef<string | null>(null);
 
   const [selectedNodeName, setSelectedNodeName] = useState<string | null>(null);
   const [pendingCmd, setPendingCmd] = useState<{
@@ -433,6 +438,62 @@ export default function FleetDashboardPage() {
     }
   };
 
+  const playAlertChime = useCallback(() => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.setValueAtTime(660, ctx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.32);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.32);
+    } catch {
+      // Browser autoplay restriction or unsupported AudioContext.
+    }
+  }, []);
+
+  useEffect(() => {
+    const newest = snapshot?.incidents?.[0];
+    if (!newest) return;
+    if (lastIncidentIdRef.current === null) {
+      lastIncidentIdRef.current = newest.id;
+      return;
+    }
+    if (newest.id !== lastIncidentIdRef.current) {
+      lastIncidentIdRef.current = newest.id;
+      const sev = newest.severity.toLowerCase();
+      if (soundEnabled && (sev === "critical" || sev === "high")) {
+        playAlertChime();
+      }
+    }
+  }, [snapshot?.incidents, soundEnabled, playAlertChime]);
+
+  const handleBulkFleetCommand = async (action: NodeCommandAction) => {
+    if (!api) return;
+    try {
+      const res = await api.sendBulkNodeCommand(action);
+      pushToast(
+        "success",
+        `Queued ${action.toUpperCase()} across ${res.queued} node(s)`
+      );
+      await fetchSnapshot(api);
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Fleet bulk command failed"
+      );
+    }
+  };
+
   const handleConfirmNodeCmd = async () => {
     if (!api || !pendingCmd) return;
     const { node, action } = pendingCmd;
@@ -687,6 +748,30 @@ export default function FleetDashboardPage() {
 
             <button
               type="button"
+              onClick={() => setSoundEnabled((v) => !v)}
+              title={
+                soundEnabled
+                  ? "Mute critical attack alerts"
+                  : "Enable audio alert chime on critical attacks"
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                soundEnabled
+                  ? "border-semantic-warning/40 bg-semantic-warning/10 text-semantic-warning"
+                  : "border-hairline-strong bg-surface-1 text-ink-tertiary hover:text-ink-secondary"
+              }`}
+            >
+              {soundEnabled ? (
+                <Volume2 className="h-3.5 w-3.5" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden lg:inline">
+                {soundEnabled ? "Sound On" : "Muted"}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => api && void fetchSnapshot(api)}
               disabled={loading}
               className="inline-flex items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-1 px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-hairline-tertiary hover:text-ink"
@@ -810,15 +895,54 @@ export default function FleetDashboardPage() {
           )}
 
           {view === "nodes" && (
-            <NodesTable
-              nodes={nodes}
-              hubVersion={hubVersion}
-              canWrite={canWrite}
-              onSelectNode={(n) => setSelectedNodeName(n.name)}
-              onRequestCommand={(node, action) =>
-                setPendingCmd({ node, action })
-              }
-            />
+            <div className="space-y-4">
+              {canWrite && nodes.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-surface-1 px-4 py-3">
+                  <div className="text-xs text-ink-secondary">
+                    <span className="font-semibold text-ink">
+                      Fleet-Wide Bulk Controls
+                    </span>{" "}
+                    · Apply an action across all {nodes.length} registered VPS
+                    node(s)
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleBulkFleetCommand("observe_on")}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-semantic-warning/35 bg-semantic-warning/10 px-3 py-1.5 text-xs font-medium text-semantic-warning transition-colors hover:bg-semantic-warning/20"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Observe All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBulkFleetCommand("observe_off")}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-semantic-success/35 bg-semantic-success/10 px-3 py-1.5 text-xs font-medium text-semantic-success transition-colors hover:bg-semantic-success/20"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      Active All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBulkFleetCommand("update")}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-primary/35 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary-hover transition-colors hover:bg-primary/20"
+                    >
+                      <ArrowUpCircle className="h-3.5 w-3.5" />
+                      Update All
+                    </button>
+                  </div>
+                </div>
+              )}
+              <NodesTable
+                nodes={nodes}
+                hubVersion={hubVersion}
+                canWrite={canWrite}
+                onSelectNode={(n) => setSelectedNodeName(n.name)}
+                onRequestCommand={(node, action) =>
+                  setPendingCmd({ node, action })
+                }
+              />
+            </div>
           )}
 
           {view === "incidents" && (

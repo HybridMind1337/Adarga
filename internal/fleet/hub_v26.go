@@ -119,6 +119,46 @@ func (h *Hub) handleDisableGeoShield(w http.ResponseWriter, r *http.Request, id 
 	writeJSON(w, http.StatusOK, map[string]bool{"active": false})
 }
 
+func (h *Hub) handleBulkNodeCommand(w http.ResponseWriter, r *http.Request, id authIdentity) {
+	var body struct {
+		Action string `json:"action"`
+	}
+	if err := decodeJSONBody(r.Body, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if !isValidNodeAction(body.Action) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid bulk node action"})
+		return
+	}
+
+	now := h.clk.Now().UTC()
+	cmd := NodeCommand{
+		Action:   body.Action,
+		IssuedAt: now,
+		IssuedBy: id.actor,
+	}
+
+	h.mu.Lock()
+	count := 0
+	for name := range h.nodes {
+		h.commands[name] = cmd
+		count++
+	}
+	h.recordAuditLocked(
+		r.Context(),
+		"fleet_bulk_"+body.Action,
+		fmt.Sprintf("%d node(s)", count),
+		id.actor,
+		fmt.Sprintf("queued %s command across %d registered fleet node(s)", body.Action, count),
+		now,
+	)
+	h.mu.Unlock()
+	h.sse.broadcast("command", "all", now)
+
+	writeJSON(w, http.StatusOK, map[string]any{"queued": count, "action": body.Action})
+}
+
 func (h *Hub) handleUploadPCAP(w http.ResponseWriter, r *http.Request, _ authIdentity) {
 	nodeName := sanitizeLogField(r.Header.Get("X-Adarga-Node"))
 	filename := sanitizeLogField(r.Header.Get("X-Adarga-Filename"))

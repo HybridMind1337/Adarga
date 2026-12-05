@@ -227,6 +227,7 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/geoshield/disable", h.withAdminAuth(h.handleDisableGeoShield))
 	mux.HandleFunc("POST /api/v1/pcaps/upload", h.withAdminAuth(h.handleUploadPCAP))
 	mux.HandleFunc("GET /api/v1/pcaps/{id}", h.withReadAuth(h.handleDownloadPCAP))
+	mux.HandleFunc("POST /api/v1/nodes/all/command", h.withAdminAuth(h.handleBulkNodeCommand))
 	mux.HandleFunc("POST /api/v1/nodes/{name}/command", h.withAdminAuth(h.handleNodeCommand))
 	return mux
 }

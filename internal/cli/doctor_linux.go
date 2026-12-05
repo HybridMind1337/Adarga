@@ -3,13 +3,47 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 )
 
-const recommendedMinConntrack = 65536
+const (
+	recommendedMinConntrack = 65536
+	sysctlConfPath          = "/etc/sysctl.d/99-adarga.conf"
+	sysctlConfPerm          = 0o644
+)
+
+const adargaSysctlConfig = `# Managed by adarga doctor --apply-sysctl
+# Production kernel tuning for DDoS mitigation, SYNPROXY, and high-tick game servers.
+net.netfilter.nf_conntrack_max = 262144
+net.netfilter.nf_conntrack_tcp_loose = 0
+net.ipv4.tcp_syncookies = 1
+net.ipv4.conf.all.rp_filter = 1
+net.ipv4.conf.default.rp_filter = 1
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.core.netdev_max_backlog = 16384
+net.ipv4.tcp_max_syn_backlog = 8192
+`
+
+func applyRecommendedSysctl(ctx context.Context, out io.Writer) error {
+	if err := os.WriteFile(sysctlConfPath, []byte(adargaSysctlConfig), sysctlConfPerm); err != nil {
+		return fmt.Errorf("write %s (run as root): %w", sysctlConfPath, err)
+	}
+	if _, wErr := fmt.Fprintf(out, "[OK  ] sysctl/write               wrote %s\n", sysctlConfPath); wErr != nil {
+		return wErr
+	}
+	if res, err := exec.CommandContext(ctx, "sysctl", "-p", sysctlConfPath).CombinedOutput(); err != nil {
+		return fmt.Errorf("sysctl -p %s failed: %w (%s)", sysctlConfPath, err, strings.TrimSpace(string(res)))
+	}
+	_, err := fmt.Fprintf(out, "[OK  ] sysctl/apply               applied DDoS & game-server kernel tuning\n")
+	return err
+}
 
 func platformDoctorChecks() []doctorCheck {
 	return []doctorCheck{

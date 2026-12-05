@@ -125,6 +125,25 @@ func TestHubV26PersistenceOperatorsGeoShieldSSEAndPCAP(t *testing.T) {
 		t.Fatalf("expected SSE connected frame, got %q (err=%v)", line, readErr)
 	}
 
+	// 4b. Fleet-wide bulk command queues action for all registered nodes.
+	bulkReq := mustReq(ctx, t, http.MethodPost, srv.URL+"/api/v1/nodes/all/command", "tok-enriko",
+		strings.NewReader(`{"action":"observe_on"}`))
+	bulkReq.Header.Set("Content-Type", "application/json")
+	bulkResp, err := http.DefaultClient.Do(bulkReq)
+	if err != nil || bulkResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/nodes/all/command failed: err=%v status=%v", err, bulkResp)
+	}
+	var bulkRes struct {
+		Queued int `json:"queued"`
+	}
+	if decErr := json.NewDecoder(bulkResp.Body).Decode(&bulkRes); decErr != nil {
+		t.Fatalf("decode bulk resp: %v", decErr)
+	}
+	_ = bulkResp.Body.Close()
+	if bulkRes.Queued != 1 {
+		t.Fatalf("expected 1 queued bulk command, got %d", bulkRes.Queued)
+	}
+
 	// 5. Simulate Hub restart on same bbolt store -> incidents, history, geoshield, and actor attribution survive!
 	hub2, err := fleet.NewHub(ctx, fleet.HubOptions{
 		Token:          "root-token",

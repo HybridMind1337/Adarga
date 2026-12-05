@@ -158,13 +158,13 @@ Pre-built static binaries (`linux/amd64`, `linux/arm64`), Debian/Ubuntu (`.deb`)
 
 ```bash
 # Debian / Ubuntu (.deb) — replace version with latest release tag
-curl -fsSLO https://github.com/HybridMind1337/Adarga/releases/download/v2.6.0/adarga_2.6.0_linux_amd64.deb
-sudo dpkg -i adarga_2.6.0_linux_amd64.deb
+curl -fsSLO https://github.com/HybridMind1337/Adarga/releases/download/v2.7.0/adarga_2.7.0_linux_amd64.deb
+sudo dpkg -i adarga_2.7.0_linux_amd64.deb
 sudo adarga install
 sudo systemctl enable --now adarga.service
 
 # Verify SLSA Build Provenance via GitHub CLI
-gh attestation verify adarga_2.6.0_linux_amd64.deb --repo HybridMind1337/Adarga
+gh attestation verify adarga_2.7.0_linux_amd64.deb --repo HybridMind1337/Adarga
 ```
 
 ### Multi-VPS Fleet Hub + 1-Line Node Join
@@ -197,9 +197,10 @@ docker pull ghcr.io/hybridmind1337/adarga-build:latest
 ## Operator CLI Quick Reference
 
 ```bash
-# Inspect live daemon status, host diagnostics & workload scaling profile, discovery, and incidents
+# Inspect live daemon status, host diagnostics & kernel auto-tuning, discovery, and incidents
 adarga status
 adarga doctor
+sudo adarga doctor --apply-sysctl
 adarga discover
 adarga incidents
 

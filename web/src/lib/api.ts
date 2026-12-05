@@ -119,6 +119,16 @@ export class FleetAPI {
     );
   }
 
+  sendBulkNodeCommand(
+    action: NodeCommandAction
+  ): Promise<{ queued: number; action: string }> {
+    return this.request<{ queued: number; action: string }>(
+      "/api/v1/nodes/all/command",
+      "POST",
+      { action }
+    );
+  }
+
   setGeoShield(
     allowedCountries: string[],
     allowedASNs: number[],
