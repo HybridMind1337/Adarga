@@ -2,11 +2,12 @@
 
 # ADARGA
 
-**Autonomous, Zero-Config DDoS & Abuse Protection Agent for Linux VPS Hosts**
+**Autonomous, Zero-Config DDoS & Abuse Protection Agent, Multi-VPS Fleet Hub, and Embedded SOC Dashboard for Linux Hosts**
 
 [![CI](https://github.com/HybridMind1337/Adarga/actions/workflows/ci.yml/badge.svg)](https://github.com/HybridMind1337/Adarga/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/HybridMind1337/Adarga?sort=semver&color=blue)](https://github.com/HybridMind1337/Adarga/releases)
 [![CodeQL](https://github.com/HybridMind1337/Adarga/actions/workflows/codeql.yml/badge.svg)](https://github.com/HybridMind1337/Adarga/actions/workflows/codeql.yml)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17527/badge)](https://www.bestpractices.dev/projects/17527)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/HybridMind1337/Adarga/badge)](https://scorecard.dev/viewer/?uri=github.com/HybridMind1337/Adarga)
 [![GHCR](https://img.shields.io/badge/GHCR-adarga--build-2496ED?style=flat&logo=docker&logoColor=white)](https://github.com/HybridMind1337/Adarga/pkgs/container/adarga-build)
 [![Go Version](https://img.shields.io/badge/Go-1.26.11-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev/)
@@ -22,9 +23,81 @@
 
 ## Overview
 
-**Adarga** is a self-contained, single-binary (`CGO_ENABLED=0`) network security agent engineered to protect production Linux VPS hosts — including game servers (GoldSrc, Source Engine, Minecraft), Docker/Pterodactyl Wings workloads, and web/panel services — from volumetric DDoS, protocol floods, port scans, and outbound compromise abuse.
+**Adarga** is a self-contained, single-binary (`CGO_ENABLED=0`) autonomous network security agent, Multi-VPS Fleet Hub, and embedded Next.js SOC dashboard engineered for production Linux VPS hosts — including high-tick multiplayer game servers (**CS 1.6 / GoldSrc / ReHLDS, CS2, Rust, Minecraft Java & Bedrock, World of Warcraft, FiveM**), **Docker / Pterodactyl Wings** nodes, and web/panel infrastructure.
 
-Adarga requires no manual threshold tuning or rule authoring. At startup it discovers the host environment, attaches kernel-aggregated eBPF telemetry (with a zero-CGO pure-Go `TPACKET_V3` fallback), learns per-service seasonal traffic baselines resistant to poisoning, extracts narrow XDP drop signatures for spoofed floods, and enforces fail-open kernel rules without touching foreign Docker or UFW chains.
+Adarga requires no manual threshold tuning or rule authoring. At startup it discovers the host OS, virtualization driver, NIC link speed, running services, containers, and game workloads; attaches kernel-aggregated eBPF telemetry (automatically choosing KVM-safe `xdp_generic` on virtualized game hosts to prevent RX queue reset drops, with a pure-Go `AF_PACKET TPACKET_V3` fallback); learns poisoning-resistant seasonal baselines per host and per port; shields active legitimate players; and enforces fail-open kernel rules without ever modifying foreign Docker or UFW chains.
+
+---
+
+## Architecture & Fleet Topology
+
+```mermaid
+flowchart TB
+    Internet["Internet Traffic (Players, Clients, Volumetric & Protocol Floods)"]
+
+    subgraph VPS["Protected Linux VPS Node (adarga)"]
+        direction TB
+        Capture["Kernel Capture Layer (eBPF XDP Ingress + TCX/clsact Egress / TPACKET_V3)"]
+        Discovery["Zero-Config Auto-Discovery (OS, KVM NIC Driver, Services, Docker/Pterodactyl, Game Workloads)"]
+        Detect["Detection & Baseline Engine (Seasonal P2/MAD, L3/L4, Game Floods, L7 Logs/journald, XDP Sig Extractor)"]
+        Shield["Safety Gates (Whitelist Trie, SSH Guard, Game Port Guard, Active Player Shield, CGNAT /32 Guard)"]
+        FW["Container-Safe Kernel Firewall (nftables inet adarga / iptables+ipset + Mandatory Kernel TTLs)"]
+        LocalAPI["Local Control & Metrics (/run/adarga/adarga.sock SO_PEERCRED + 127.0.0.1:9477 /metrics)"]
+
+        Capture --> Detect
+        Discovery --> Capture
+        Discovery --> Detect
+        Discovery --> Shield
+        Detect --> Shield
+        Shield --> FW
+        FW --> LocalAPI
+    end
+
+    subgraph Hub["Multi-VPS Fleet Hub (adarga hub)"]
+        direction TB
+        SyncAPI["Fleet Sync & RBAC API (Operator + Read-Only Viewer Bearer Tokens)"]
+        SOC["Embedded Next.js SOC Dashboard (Live Nodes, Sparklines, Geo/ASN, Audit Log, Ctrl+K, Observe Toggle)"]
+        DMS["Dead Man's Switch Monitor (Offline / Recovery Detection)"]
+        SyncAPI --- SOC
+        SyncAPI --- DMS
+    end
+
+    Discord["Discord Components V2 Alerts (Critical / Warning / Info)"]
+    Grafana["Prometheus & Grafana (deploy/grafana-dashboard.json)"]
+
+    Internet --> Capture
+    Internet --> FW
+    VPS <-->|"HTTPS Bearer Sync (Shared Bans, Global Whitelist, Remote Observe / Panic / Update)"| SyncAPI
+    DMS --> Discord
+    VPS --> Discord
+    LocalAPI --> Grafana
+```
+
+---
+
+## Mitigation & Game-Safety Pipeline
+
+```mermaid
+flowchart LR
+    Pkt["Live Telemetry (Per-CPU XDP/TC Maps + Logs + journald)"]
+    Base["Adaptive Baseline & Workload Scaling (Global / 24h / 168h + Dynamic Multi-Game Floors)"]
+    Conf{"Cold-Start Mature & High Confidence?"}
+    Obs["Level 0: Observe Only (Record Telemetry, Zero Drops)"]
+    Gates{"Safety Invariants Check"}
+    Allow["Pass Unmodified (Whitelisted / SSH / Active Player Shield / Protected Port)"]
+    Enforce["Kernel Enforcement (Single-IP /32 or IPv6 /64 Ban, XDP Sig Drop, TCP SYNPROXY)"]
+    TTL["Mandatory Kernel TTL (nftables timeout / ipset timeout / bpf_ktime_get_ns)"]
+    Expire["Automatic Fail-Open Expiry (Survives Agent Crash)"]
+
+    Pkt --> Base
+    Base --> Conf
+    Conf -->|"No (Learning / Low Confidence)"| Obs
+    Conf -->|"Yes"| Gates
+    Gates -->|"Protected Target"| Allow
+    Gates -->|"Verified Attacker"| Enforce
+    Enforce --> TTL
+    TTL --> Expire
+```
 
 ---
 
@@ -32,16 +105,15 @@ Adarga requires no manual threshold tuning or rule authoring. At startup it disc
 
 | Layer | Implementation | Key Properties |
 | --- | --- | --- |
-| **Zero-Config Discovery** | OS, kernel, virtualization, NIC link speed, listening sockets, Docker/Pterodactyl containers, logs, active SSH admin sessions | Parallel bounded protocol probes (`A2S_INFO`, Minecraft SLP, HTTP, SSH); strictly read-only (`GET`-only) Docker Unix socket client; `adarga doctor` kernel & sysctl diagnostics |
-| **Kernel-Aggregated Capture** | Embedded XDP ingress + TC egress (`TCX` on kernels >= 6.6, `clsact` fallback) + pure-Go `AF_PACKET TPACKET_V3` fallback | Per-CPU kernel counters, bounded `BPF_MAP_TYPE_LRU_HASH` talkers, rate-capped `BPF_MAP_TYPE_RINGBUF` sampling, zero CGO (`libpcap` not required) |
-| **Adaptive Baseline & Reputation** | Hierarchical seasonal model (`global` -> `24h` -> `168h`), O(1)-memory P² quantiles + streaming MAD + EWMA | 3-layer baseline poisoning guard (attack freeze, outlier rejection, slow-ramp growth cap); bounded-LRU reputation created **only** after proven TCP (`conntrack ASSURED`) or game challenge handshakes |
-| **L3/L4, Game & Signature Engine** | Volumetric, NIC uplink over-capacity, TCP SYN, UDP/amplification, ICMP, GoldSrc/Source A2S, Minecraft, FiveM, RakNet (Bedrock/Rust), WireGuard handshake floods, conntrack exhaustion, port scan | Automatic statistical `offset + value + mask` XDP signature extraction gated at >= 80% attack recall and <= 1% baseline false-positive rate |
-| **Log, Journald & Host Detection** | SSH brute force (auth.log + zero-CGO native `journald` stream), web login brute force, L7 HTTP flood (per-IP, per-URL, per-User-Agent), trusted CDN real-IP resolution, host integrity & egress abuse | Rotation-safe log tailer + `journalctl --output=json` streaming, Cloudflare-verified XFF parsing + optional Cloudflare API Under Attack Mode auto-escalation with fail-open TTL, host integrity & outbound SMTP/scan detection |
-| **Container-Safe Firewall** | `nftables` (`table inet adarga`) and `iptables + ipset` (`hash:net timeout`) | Pre-DNAT `raw PREROUTING (-300)` ingress + `FORWARD`/`OUTPUT` egress (protects both host and DNAT'd Docker/Pterodactyl containers); two-stage host & container `SYNPROXY` |
-| **Escalation & Safety Guard** | 6-level escalation ladder (`0` observe -> `5` over-capacity), ban-rate circuit breaker, IPv6 `/64` normalization, non-spoofed `/24` consolidation | Every rule validated by `firewall.Guard` + kernel allow sets (`adarga_allow_v4/v6`); persistent `panic` / `resume` state across restarts |
-| **Threat Intel, GeoIP & Forensics** | Spamhaus DROP v4/v6 JSON, FireHOL level1, public-NIC-only bogons, Tor exit flag, pure-Go local MaxMind `.mmdb` GeoIP/ASN reader, optional TCP-only AbuseIPDB, PCAP ring dump | Whitelist and local/Docker subnets always override feeds; offline `bbolt` cache; 256 MiB disk-rotated Wireshark `.pcap` dumps + incident timelines (TTD/TTM) + ready-to-import Grafana dashboard (`deploy/grafana-dashboard.json`) |
-| **Discord Components V2 & Signed Updates** | Multi-channel (`critical`/`warning`/`info`) Discord Components V2 cards, ban aggregation, persistent `bbolt` critical queue, HTTP 429 `Retry-After`, minisign Ed25519 self-updater | Zero lost critical alerts across restarts; strict SemVer anti-downgrade; atomic binary swap + paired binary and pre-migration DB rollback; Sigstore Cosign + SLSA provenance |
-| **Multi-VPS Fleet Hub & SOC UI** | Built-in `adarga hub` coordinator, embedded zero-dependency dark SOC Web Dashboard, Bearer-authenticated cross-VPS banlist sync & remote panic/resume | Shared TTL-bounded bans across multiple VPS nodes while every receiving node strictly enforces its own local `firewall.Guard`, local whitelist, and fail-open kernel TTLs |
+| **Zero-Config & Multi-Game Discovery** | OS, kernel, KVM/virtio NIC driver, link speed, listening sockets, Docker/Pterodactyl containers, logs, active SSH sessions | Parallel bounded protocol probes (`A2S_INFO`, Minecraft SLP, HTTP, SSH); auto-detects **CS 1.6, CS2, Rust, Minecraft Java/Bedrock, WoW, FiveM, Pterodactyl** and dynamically scales host & per-port PPS/SYN floors; `adarga doctor` diagnostics |
+| **Zero-Drop KVM & Kernel Capture** | Embedded XDP ingress + TC egress (`TCX` on kernels >= 6.6, `clsact` fallback) + pure-Go `AF_PACKET TPACKET_V3` fallback | Automatically selects `xdp_generic` (SKB) on virtualized NICs (`virtio_net`, `hv_netvsc`, `vmxnet3`, `xen_netfront`) running game servers to avoid 0.5-2s native XDP RX queue reset drops; per-CPU counters and bounded `BPF_MAP_TYPE_LRU_HASH` |
+| **Active Player Shield & CGNAT Safety** | Bounded LRU `PlayerShield`, per-port baseline learning, `disable_subnet_expansion`, `protected_ports` | Tracks normal-rate connected players (instant TCP / 15-tick UDP) to prevent false bans while immediately revoking immunity on flood (`>= 300 PPS`); auto-enables CGNAT-safe `/32` mode on game hosts (no `/24` ISP collateral bans) |
+| **Adaptive Baseline & Signature Engine** | Hierarchical seasonal model (`global` -> `24h` -> `168h`), O(1)-memory P2 quantiles + streaming MAD + EWMA | Cold-start confidence gating (stays `LevelObserve` until baseline matures); 3-layer poisoning guard; statistical `offset + value + mask` XDP signature extraction gated at >= 80% recall and <= 1% false-positive rate |
+| **L3/L4, Game & L7 Detection** | Volumetric, uplink over-capacity, TCP SYN, UDP/amplification, ICMP, GoldSrc/Source A2S, Minecraft, FiveM, RakNet, WireGuard (strict 148-byte check), conntrack exhaustion, port scan, SSH (`auth.log` + zero-CGO `journald`), HTTP L7 | Rotation-safe log tailer + `journalctl --output=json` stream; Cloudflare-verified XFF real-IP extraction + optional Cloudflare API Under Attack Mode auto-escalation with fail-open TTL; host integrity & egress abuse detection |
+| **Container-Safe Firewall** | `nftables` (`table inet adarga`) and `iptables + ipset` (`hash:net timeout`) | Pre-DNAT `raw PREROUTING (-300)` ingress + `FORWARD`/`OUTPUT` egress protecting both host and DNAT'd Docker/Pterodactyl containers; two-stage host & container `SYNPROXY`; unconditional ban on blind port-wide UDP rate-limits |
+| **Multi-VPS Fleet Hub & SOC Dashboard** | Built-in `adarga hub` coordinator + embedded statically exported **Next.js 15 / React 19 / TypeScript / Tailwind v4** SOC UI (`//go:embed all:dist`) | Live node grid & per-node `NodeDrawer` sparklines, discovered services/workloads, GeoIP/ASN analytics, Explainability + Operator/Health Audit Log with CSV/JSON export, Global Fleet Whitelist, Bulk Ban, `Ctrl+K` Command Palette, 1-click `Observe-Only / Active` toggle, Read-Only Viewer RBAC, Hub Dead Man's Switch Discord V2 alerts, and 1-line onboarding (`adarga join` / `deploy/join.sh`) |
+| **Threat Intel, GeoIP & Forensics** | Spamhaus DROP v4/v6 JSON, FireHOL level1, public-NIC-only bogons, Tor exit flag, zero-dep pure-Go MaxMind `.mmdb` GeoIP/ASN reader, optional TCP-only AbuseIPDB, PCAP ring dump | Whitelist and local/Docker subnets always override feeds; offline `bbolt` cache; 256 MiB disk-rotated Wireshark `.pcap` dumps; incident timelines (TTD/TTM); ready-to-import Grafana dashboard (`deploy/grafana-dashboard.json`) |
+| **Discord Components V2 & Signed Updates** | Multi-channel (`critical`/`warning`/`info`) Discord Components V2 cards, ban aggregation, persistent `bbolt` queue, HTTP 429 `Retry-After`, minisign Ed25519 self-updater | Zero lost critical alerts across restarts; strict SemVer anti-downgrade; atomic binary swap + paired pre-migration DB rollback; SPDX SBOMs + SHA-256 checksums + SLSA Build Provenance attestations |
 
 ---
 
@@ -49,20 +121,21 @@ Adarga requires no manual threshold tuning or rule authoring. At startup it disc
 
 | # | Invariant | Enforcement Mechanism |
 | --- | --- | --- |
-| **1** | **Whitelist is never banned** | Enforced in userspace (`bart` radix trie + `firewall.Guard` rejecting overlapping supernets) and directly inside kernel allow sets (`adarga_allow_v4` / `adarga_allow_v6`) placed at the top of every Adarga chain |
+| **1** | **Whitelist is never banned** | Enforced in userspace (`bart` radix trie + `firewall.Guard` rejecting overlapping supernets) and inside kernel allow sets (`adarga_allow_v4` / `adarga_allow_v6`) at the very top of every Adarga chain |
 | **2** | **No SSH lockout** | Port-wide drops, broad CIDR bans, rate limits, and `SYNPROXY` are unconditionally rejected on discovered SSH ports; active admin sessions are auto-whitelisted and persisted across reboots |
-| **3** | **Fail-open kernel TTLs** | Every firewall ban (`nftables` set timeout, `ipset timeout`) and XDP drop filter (`bpf_ktime_get_ns()` `CLOCK_MONOTONIC` deadline) expires automatically in kernel even if the agent crashes or hangs |
-| **4** | **Bounded memory & ban circuit breaker** | Every per-IP structure uses a hard-capped LRU; ban rate is token-bucket limited (switching to port-scoped shield mode under spoofed floods); IPv4 `/32 -> /24` expansion is forbidden on spoofed findings |
-| **5** | **Instant online & offline panic** | `adarga panic` flushes all Adarga-owned rules immediately (online via Unix socket or offline directly against kernel backends) and persists `disabled=true` across restarts until explicit `adarga resume` |
-| **6** | **Full explainability** | Every mitigation decision is persisted with detector ID, observed value, seasonal baseline, MAD, threshold, confidence, and reason |
-| **7** | **Strict ownership isolation** | Adarga operates exclusively inside owned tables, chains, and sets (`inet adarga`, `ADARGA_*`, `adarga_*`) and never alters foreign Docker, UFW, or operator rules |
+| **3** | **No multiplexed game port lockout** | Port-wide UDP rate-limits and port-wide drops/rate-limits on discovered or configured `protected_ports` game servers are unconditionally rejected by `firewall.Guard` |
+| **4** | **Fail-open kernel TTLs** | Every firewall ban (`nftables` set timeout, `ipset timeout`) and XDP drop filter (`bpf_ktime_get_ns()` `CLOCK_MONOTONIC` deadline) expires automatically in kernel even if the agent crashes or hangs |
+| **5** | **Bounded memory & ban circuit breaker** | Every per-IP structure (including `PlayerShield`) uses a hard-capped LRU; ban rate is token-bucket limited; IPv4 `/32 -> /24` expansion is forbidden on spoofed findings and automatically disabled on game hosts (CGNAT-safe `/32` mode) |
+| **6** | **Instant online & offline panic** | `adarga panic` flushes all Adarga-owned rules immediately (online via Unix socket or offline directly against kernel backends) and persists `disabled=true` across restarts until explicit `adarga resume` |
+| **7** | **Full explainability & strict isolation** | Every mitigation decision records detector ID, observed value, seasonal baseline, MAD, threshold, confidence, and reason; Adarga operates strictly inside owned tables, chains, and sets (`inet adarga`, `ADARGA_*`, `adarga_*`) |
 
 ---
 
 ## Architecture Highlights
 
-- **Single Static Binary with Committed BPF Artifacts:** eBPF C programs are compiled with `clang` and embedded via `bpf2go`. Normal Go builds (`CGO_ENABLED=0`) require no `clang` or C toolchain, while `make bpf-check` verifies C-to-artifact parity in CI.
-- **Privileged Control Boundary:** All mutating operator commands (`ban`, `unban`, `whitelist`, `panic`, `resume`, `update`) communicate exclusively over a root-owned Unix domain socket (`/run/adarga/adarga.sock`, `0600`, `SO_PEERCRED` verified). Loopback TCP (`127.0.0.1:9477`) is reserved strictly for read-only Prometheus metrics.
+- **Single Static Binary with Embedded BPF & SOC UI:** eBPF C programs are compiled with `clang` and embedded via `bpf2go`; the Next.js SOC dashboard (`web/`) is statically exported to `internal/fleet/dist/` and embedded via `//go:embed all:dist`. Standard Go builds (`CGO_ENABLED=0`) require no `clang`, `libpcap`, or runtime Node.js.
+- **Privileged Control Boundary:** All mutating local operator commands (`ban`, `unban`, `whitelist`, `panic`, `resume`, `update`) communicate exclusively over a root-owned Unix domain socket (`/run/adarga/adarga.sock`, `0600`, `SO_PEERCRED` verified). Loopback TCP (`127.0.0.1:9477`) is reserved strictly for read-only Prometheus metrics.
+- **Fleet RBAC & Constant-Time Auth:** The Fleet Hub separates full operator permissions (`ADARGA_FLEET_TOKEN`) from optional read-only viewer tokens (`ADARGA_FLEET_VIEWER_TOKEN`, HTTP `403` on mutations) using `crypto/subtle.ConstantTimeCompare`.
 - **Resilient State Persistence:** Embedded `bbolt` database with lock timeouts, versioned forward migrations, and automatic free-space-checked pre-migration snapshots for safe rollbacks.
 
 Detailed documentation:
@@ -70,25 +143,47 @@ Detailed documentation:
 - Operator Runbook (EN): [docs/runbook.md](docs/runbook.md)
 - Quickstart Guide (BG): [docs/quickstart-bg.md](docs/quickstart-bg.md)
 - External Heartbeat / Dead Man's Switch: [docs/heartbeat.md](docs/heartbeat.md)
+- Annotated Configuration Reference: [deploy/config.example.json](deploy/config.example.json)
 
 ---
 
-## Installation & Releases
+## Installation & Fleet Onboarding
 
 Pre-built static binaries (`linux/amd64`, `linux/arm64`), Debian/Ubuntu (`.deb`), RHEL/Rocky/Fedora (`.rpm`), Alpine (`.apk`) packages, SPDX SBOMs, SHA-256 checksums, and SLSA Build Provenance attestations are published automatically to [GitHub Releases](https://github.com/HybridMind1337/Adarga/releases).
 
+### Standalone VPS Node
+
 ```bash
-# Debian / Ubuntu (.deb)
-curl -fsSLO https://github.com/HybridMind1337/Adarga/releases/latest/download/adarga_1.0.0_linux_amd64.deb
-sudo dpkg -i adarga_1.0.0_linux_amd64.deb
+# Debian / Ubuntu (.deb) — replace version with latest release tag
+curl -fsSLO https://github.com/HybridMind1337/Adarga/releases/download/v2.5.0/adarga_2.5.0_linux_amd64.deb
+sudo dpkg -i adarga_2.5.0_linux_amd64.deb
 sudo adarga install
 sudo systemctl enable --now adarga.service
 
 # Verify SLSA Build Provenance via GitHub CLI
-gh attestation verify adarga_1.0.0_linux_amd64.deb --repo HybridMind1337/Adarga
+gh attestation verify adarga_2.5.0_linux_amd64.deb --repo HybridMind1337/Adarga
 ```
 
-The reproducible build and CI toolchain container (`Go 1.26.11`, `clang`, `libbpf`, `golangci-lint`, `nftables`, `iptables`, `ipset`) is published automatically to GitHub Container Registry:
+### Multi-VPS Fleet Hub + 1-Line Node Join
+
+```bash
+# 1. On your central Hub VPS (recommended behind TLS reverse proxy such as Nginx or Caddy):
+sudo systemctl enable --now adarga-hub.service
+# Or run directly with operator + optional read-only viewer tokens:
+ADARGA_FLEET_TOKEN="<strong-operator-token>" \
+ADARGA_FLEET_VIEWER_TOKEN="<optional-readonly-token>" \
+  adarga hub --listen 127.0.0.1:9478
+
+# 2. On any protected VPS node (1-line installer + automatic fleet join):
+curl -fsSL https://raw.githubusercontent.com/HybridMind1337/Adarga/main/deploy/join.sh | \
+  sudo bash -s -- --hub https://soc.example.com --token "<strong-operator-token>" --name vps-game-01
+
+# Or join an already-installed node (or detach with --leave):
+sudo adarga join --hub https://soc.example.com --token "<strong-operator-token>" --name vps-game-01
+sudo adarga join --leave
+```
+
+### Reproducible Build Container
 
 ```bash
 docker pull ghcr.io/hybridmind1337/adarga-build:latest
@@ -99,17 +194,18 @@ docker pull ghcr.io/hybridmind1337/adarga-build:latest
 ## Operator CLI Quick Reference
 
 ```bash
-# Install on a Linux VPS (hardened systemd unit, logrotate, active SSH admin lock-in)
-sudo ./deploy/install.sh ./bin/adarga
-
-# Inspect live daemon status, host diagnostics, discovered environment, and recent incidents
+# Inspect live daemon status, host diagnostics & workload scaling profile, discovery, and incidents
 adarga status
 adarga doctor
 adarga discover
 adarga incidents
 
 # Start the Multi-VPS Fleet Hub and embedded SOC Web Dashboard
-ADARGA_FLEET_TOKEN="<strong-random-token>" adarga hub --listen 0.0.0.0:9478
+ADARGA_FLEET_TOKEN="<strong-random-token>" adarga hub --listen 127.0.0.1:9478
+
+# Join or detach a node from a Fleet Hub
+sudo adarga join --hub https://soc.example.com --token "<strong-random-token>" --name vps-01
+sudo adarga join --leave
 
 # Temporarily ban an IP or CIDR (ingress or egress; IPv6 automatically normalized to minimum /64)
 adarga ban 198.51.100.42 --ttl 15m --direction ingress --reason "confirmed abuse"
@@ -140,13 +236,16 @@ adarga version
 Adarga ships with a digest-pinned reproducible Docker build environment (`build/Dockerfile`) containing Go `1.26.11`, `clang`, `libbpf-dev`, `golangci-lint`, `govulncheck`, `nftables`, `iptables`, and `ipset`.
 
 ```bash
+# Rebuild the embedded Next.js SOC Web Dashboard (exports into internal/fleet/dist/)
+make web
+
 # Build static zero-CGO Linux binary
 make build
 
 # Verify committed bpf2go objects match C sources
 make bpf-check
 
-# Run formatting, strict lint (39 linters), and vulnerability scan
+# Run formatting, strict lint, and vulnerability scan
 make fmt-check
 make lint
 make vuln
@@ -163,9 +262,9 @@ make test-integration
 ## Honest Operational Boundaries
 
 - **Volumetric saturation beyond uplink capacity:** No host-based agent can drop packets that have already saturated the VPS network uplink before arriving at the NIC. Adarga detects saturation early (>= 90% of detected link speed) and escalates to Level 5 (upstream scrubbing / BGP null-route advisory).
-- **XDP driver support under virtualization:** On KVM (`virtio_net`, `ixgbe`, etc.), native XDP availability depends on the hypervisor NIC queue configuration. Adarga probes `native -> generic -> AF_PACKET TPACKET_V3` once at startup and reports the active mode transparently.
+- **XDP driver support under virtualization:** On KVM (`virtio_net`, `ixgbe`, etc.), native XDP availability and RX queue reset behavior depend on the hypervisor NIC configuration. Adarga automatically selects `xdp_generic` on virtualized game hosts for zero-drop attachment, and otherwise probes `native -> generic -> AF_PACKET TPACKET_V3` once at startup and reports the active mode transparently in `adarga doctor` and the SOC dashboard.
 - **OpenVZ / unprivileged LXC containers:** eBPF/XDP is unavailable without kernel BPF support; Adarga falls back cleanly to firewall-based mitigation (`nftables` / `iptables+ipset`) or explicit `observe-only` mode when no kernel firewall backend is available.
-- **Automation vs. false positives:** Full automation inherently carries false-positive risk on unusual legitimate traffic spikes; Adarga mitigates this via gradual confidence-gated activation, proven-player handshakes, kernel-enforced fail-open TTLs, and instant `adarga panic`.
+- **Automation vs. false positives:** Full automation inherently carries false-positive risk on unusual legitimate traffic spikes; Adarga mitigates this via cold-start baseline maturation gating, dynamic multi-game floor scaling, Active Player Shield, CGNAT-safe `/32` mode, kernel-enforced fail-open TTLs, 1-click `Observe-Only` toggle, and instant `adarga panic`.
 
 ---
 

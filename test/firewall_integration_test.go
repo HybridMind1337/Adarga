@@ -5,6 +5,7 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -136,9 +137,23 @@ func runBackendSuite(ctx context.Context, t *testing.T, backendName string) {
 	time.Sleep(3500 * time.Millisecond)
 	mustDialOK(ctx, t, nsClient, ttlAttackerIP, hostAddr, "2s TTL expired in kernel")
 
-	// 4. Whitelisted IP bypasses port-wide ActionRateLimit (adarga_allow_v4 at top of chain).
-	if rlErr := guard.Apply(ctx, firewall.Rule{
-		ID:        "udp-port-rl",
+	// 4. Port-wide UDP ActionRateLimit is rejected by Guard (protects multiplexed game players);
+	//    per-IP UDP ActionRateLimit throttles the target IP, and whitelisted IPs bypass port-wide TCP rate-limits.
+	verifyRateLimitAndUDPSafety(ctx, t, guard, hostAddr, udpAddr)
+
+	// 5. FlushOwned NEVER touches foreign tables/chains (simulated Docker rules).
+	verifyFlushPreservesForeignRules(ctx, t, guard, backendName, hostAddr)
+
+	// 6. Reconcile after simulated crash + online panic/resume + offline panic.
+	verifyCrashReconcileAndPanic(ctx, t, backendName, dbPath, st, wl, hostAddr)
+}
+
+func verifyRateLimitAndUDPSafety(ctx context.Context, t *testing.T, guard *firewall.Guard, hostAddr, udpAddr string) {
+	t.Helper()
+
+	// Port-wide UDP rate-limit (no Prefix) MUST be rejected to protect multiplexed game players.
+	portWideErr := guard.Apply(ctx, firewall.Rule{
+		ID:        "udp-port-rl-forbidden",
 		Action:    firewall.ActionRateLimit,
 		Direction: protocol.DirectionIngress,
 		DstPort:   hostUDPPort,
@@ -146,10 +161,28 @@ func runBackendSuite(ctx context.Context, t *testing.T, backendName string) {
 		RatePPS:   1,
 		Burst:     1,
 		TTL:       30 * time.Second,
-		Reason:    "port rate limit test",
+		Reason:    "port-wide UDP rate-limit must be rejected",
+		CreatedAt: time.Now().UTC(),
+	})
+	if !errors.Is(portWideErr, firewall.ErrBroadRuleForbidden) {
+		t.Fatalf("expected ErrBroadRuleForbidden for port-wide UDP rate-limit, got: %v", portWideErr)
+	}
+
+	// Per-IP UDP rate-limit IS permitted and throttles only the offending source IP.
+	if rlErr := guard.Apply(ctx, firewall.Rule{
+		ID:        "udp-ip-rl",
+		Action:    firewall.ActionRateLimit,
+		Direction: protocol.DirectionIngress,
+		Prefix:    netip.MustParsePrefix(rateLimitIP + "/32"),
+		DstPort:   hostUDPPort,
+		Transport: protocol.TransportUDP,
+		RatePPS:   1,
+		Burst:     1,
+		TTL:       30 * time.Second,
+		Reason:    "per-IP UDP rate limit test",
 		CreatedAt: time.Now().UTC(),
 	}); rlErr != nil {
-		t.Fatalf("Apply port rate-limit: %v", rlErr)
+		t.Fatalf("Apply per-IP UDP rate-limit: %v", rlErr)
 	}
 	nonWLCount, err := sendUDPBurstFromNS(nsClient, rateLimitIP, udpAddr, 20)
 	if err != nil {
@@ -163,14 +196,27 @@ func runBackendSuite(ctx context.Context, t *testing.T, backendName string) {
 		t.Fatalf("UDP burst whitelisted: %v", err)
 	}
 	if wlCount != 20 {
-		t.Fatalf("whitelisted IP must bypass port rate-limit (20/20), got %d/20", wlCount)
+		t.Fatalf("whitelisted IP must not be affected by per-IP rate-limit (20/20), got %d/20", wlCount)
 	}
 
-	// 5. FlushOwned NEVER touches foreign tables/chains (simulated Docker rules).
-	verifyFlushPreservesForeignRules(ctx, t, guard, backendName, hostAddr)
-
-	// 6. Reconcile after simulated crash + online panic/resume + offline panic.
-	verifyCrashReconcileAndPanic(ctx, t, backendName, dbPath, st, wl, hostAddr)
+	// Whitelisted IP bypasses port-wide TCP ActionRateLimit (adarga_allow_v4 at top of chain).
+	if tcpRLErr := guard.Apply(ctx, firewall.Rule{
+		ID:        "tcp-port-rl",
+		Action:    firewall.ActionRateLimit,
+		Direction: protocol.DirectionIngress,
+		DstPort:   hostTCPPort,
+		Transport: protocol.TransportTCP,
+		RatePPS:   1,
+		Burst:     1,
+		TTL:       30 * time.Second,
+		Reason:    "port-wide TCP rate limit whitelist bypass test",
+		CreatedAt: time.Now().UTC(),
+	}); tcpRLErr != nil {
+		t.Fatalf("Apply port-wide TCP rate-limit: %v", tcpRLErr)
+	}
+	for i := range 3 {
+		mustDialOK(ctx, t, nsClient, whitelistedIP, hostAddr, fmt.Sprintf("whitelisted IP bypasses TCP port rate-limit #%d", i+1))
+	}
 }
 
 func verifyFlushPreservesForeignRules(ctx context.Context, t *testing.T, guard *firewall.Guard, backendName, hostAddr string) {
