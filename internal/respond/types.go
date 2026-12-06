@@ -162,7 +162,20 @@ type Decision struct {
 // BanRecord persists an active firewall rule for startup reconciliation and CLI listing.
 type BanRecord struct {
 	Rule      firewall.Rule `json:"rule"`
+	ServiceID string        `json:"service_id,omitempty"`
+	Detector  string        `json:"detector,omitempty"`
 	ExpiresAt time.Time     `json:"expires_at"`
+}
+
+// SelfLearningHooks connects Adarga's autonomous self-learning safety modules
+// (per-port shadow warm-up, persistent handshake reputation, outbound-initiated
+// peer auto-trust, and operator-unban false-positive auto-tuning) into Engine.
+type SelfLearningHooks struct {
+	PortWarmupCheck     func(port uint16) bool
+	TrustedRegularCheck func(ip netip.Addr) bool
+	OutboundPeerCheck   func(ip netip.Addr) bool
+	AutoTuneScale       func(serviceID, detector string) float64
+	OnFalsePositive     func(ctx context.Context, serviceID, detector string)
 }
 
 // Coordinator evaluates findings, manages manual bans, reconciles startup state,

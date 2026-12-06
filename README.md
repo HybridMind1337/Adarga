@@ -158,13 +158,13 @@ Pre-built static binaries (`linux/amd64`, `linux/arm64`), Debian/Ubuntu (`.deb`)
 
 ```bash
 # Debian / Ubuntu (.deb) — replace version with latest release tag
-curl -fsSLO https://github.com/HybridMind1337/Adarga/releases/download/v2.7.0/adarga_2.7.0_linux_amd64.deb
-sudo dpkg -i adarga_2.7.0_linux_amd64.deb
+curl -fsSLO https://github.com/HybridMind1337/Adarga/releases/download/v2.8.0/adarga_2.8.0_linux_amd64.deb
+sudo dpkg -i adarga_2.8.0_linux_amd64.deb
 sudo adarga install
 sudo systemctl enable --now adarga.service
 
 # Verify SLSA Build Provenance via GitHub CLI
-gh attestation verify adarga_2.7.0_linux_amd64.deb --repo HybridMind1337/Adarga
+gh attestation verify adarga_2.8.0_linux_amd64.deb --repo HybridMind1337/Adarga
 ```
 
 ### Multi-VPS Fleet Hub + 1-Line Node Join

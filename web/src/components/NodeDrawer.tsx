@@ -246,6 +246,51 @@ export function NodeDrawer({
                   </div>
                 </div>
               </div>
+
+              {/* Autonomous Self-Learning Status */}
+              <div className="border-t border-hairline pt-2.5 space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-ink-tertiary">
+                    Autonomous Self-Learning Baseline
+                  </span>
+                  <span className="font-mono text-ink-secondary tabular-nums">
+                    {node.workload.baseline_readiness_pct ?? 0}% mature
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
+                  <div className="rounded border border-hairline bg-surface-1 px-2.5 py-1.5">
+                    <div className="text-[10px] text-ink-quaternary">REGULARS</div>
+                    <div className="text-ink">
+                      {node.workload.trusted_regulars ?? 0}
+                    </div>
+                  </div>
+                  <div className="rounded border border-hairline bg-surface-1 px-2.5 py-1.5">
+                    <div className="text-[10px] text-ink-quaternary">TRUSTED PEERS</div>
+                    <div className="text-ink">
+                      {node.workload.outbound_peers ?? 0}
+                    </div>
+                  </div>
+                  <div className="rounded border border-hairline bg-surface-1 px-2.5 py-1.5">
+                    <div className="text-[10px] text-ink-quaternary">AUTO-TUNED</div>
+                    <div className="text-brand-secure">
+                      {node.workload.auto_tune_adjustments ?? 0}
+                    </div>
+                  </div>
+                </div>
+                {(node.workload.warmup_ports ?? []).length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-semantic-warning">Shadow Warm-Up:</span>
+                    {(node.workload.warmup_ports ?? []).map((p) => (
+                      <span
+                        key={p}
+                        className="rounded border border-semantic-warning/35 bg-semantic-warning/10 px-1.5 py-0.5 font-mono text-[10px] text-semantic-warning"
+                      >
+                        port:{p}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

@@ -2,6 +2,15 @@
 
 All notable changes to **Adarga** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [v2.8.0] - 2026-12-06
+
+### Added
+- **Live Linux Conntrack Handshake Verification & Persistent Regular Reputation:** Wired `learn.ConntrackHandshakeSource` (`ESTABLISHED + IPS_ASSURED` TCP flows) and live `learn.ReadConntrackStats()` utilization directly into the agent loop and `NodeDrawer.tsx` conntrack gauge; handshake-verified regulars accumulate persistent trust in `bbolt` and are shielded from false-positive traffic bans.
+- **Per-Port Shadow Warm-Up (`learn.PortWarmupTracker`):** Newly discovered service/container ports automatically enter an isolated 15-minute shadow-learning observe window while all existing ports stay at 100% active protection.
+- **Self-Healing False-Positive Feedback Loop (`learn.FeedbackAutoTuner`):** Manual operator `Unban` of an automated ban records persisted false-positive feedback for that exact `(serviceID, detector)` pair, gently relaxing its anomaly threshold (bounded at `2.0x`) without affecting any other port or detector.
+- **Outbound-Initiated Peer Auto-Trust (`learn.OutboundPeerTrust`):** Automatically learns clean external peers contacted by this VPS (e.g. Steam Master, FastDL, DNS, MySQL, APIs) in a bounded LRU so replies are never mistaken for inbound floods (immediately revoked if the IP floods).
+- **Autonomous Self-Learning Telemetry in SOC UI:** `NodeDrawer.tsx` now displays live Baseline Maturity %, Trusted Regulars, Trusted Outbound Peers, Active Shadow Warm-Up Ports, and Self-Healed Auto-Tune adjustments.
+
 ## [v2.7.0] - 2026-12-05
 
 ### Added

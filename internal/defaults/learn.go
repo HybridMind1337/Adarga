@@ -53,4 +53,30 @@ const (
 	// ReputationDecayHalfLife gradually ages stale reputation scores so reassigned
 	// residential IPs do not retain outdated trust or penalties indefinitely.
 	ReputationDecayHalfLife = 7 * 24 * time.Hour
+
+	// PortWarmupDuration puts newly discovered service ports into a per-port
+	// shadow-learning observe period so adding a new game server or container
+	// never triggers cold-start false positives while existing ports stay active.
+	PortWarmupDuration = 15 * time.Minute
+
+	// OutboundPeerTrustTTL keeps external IPs that this VPS initiated clean egress
+	// traffic toward (e.g. Steam Master, FastDL, DNS, MySQL) trusted so legitimate
+	// replies are never misclassified as inbound UDP floods or amplification.
+	OutboundPeerTrustTTL = 10 * time.Minute
+
+	// OutboundPeerMinPackets requires at least 3 clean outbound packets to a peer
+	// before auto-trusting its replies, ignoring stray 1-packet probes.
+	OutboundPeerMinPackets uint64 = 3
+
+	// OutboundPeerMaxCleanPPS prevents an outbound flood target (compromised host
+	// attacking a victim) from ever being auto-trusted as a legitimate peer.
+	OutboundPeerMaxCleanPPS uint64 = 200
+
+	// AutoTuneStepScale raises a specific (serviceID, detector) threshold scale by
+	// 25% per operator false-positive unban, bounded strictly by AutoTuneMaxScale.
+	AutoTuneStepScale = 0.25
+
+	// AutoTuneMaxScale caps self-healing false-positive threshold relaxation at 2.0x
+	// so operator unbans smooth noisy services without ever disabling protection.
+	AutoTuneMaxScale = 2.0
 )

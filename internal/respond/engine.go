@@ -65,6 +65,7 @@ type Engine struct {
 	disabled               atomic.Bool
 	disableSubnetExpansion atomic.Bool
 	mu                     sync.Mutex
+	hooks                  SelfLearningHooks
 	incidents              map[string]*incident.Incident
 	seq                    atomic.Uint64
 }
@@ -141,6 +142,20 @@ func (e *Engine) IsActivePlayer(ip netip.Addr, now time.Time) bool {
 	return e.players.IsProtected(ip, now)
 }
 
+// SetSelfLearningHooks attaches autonomous self-learning safety callbacks to Engine.
+func (e *Engine) SetSelfLearningHooks(h SelfLearningHooks) {
+	e.mu.Lock()
+	e.hooks = h
+	e.mu.Unlock()
+}
+
+func (e *Engine) selfLearningHooks() SelfLearningHooks {
+	e.mu.Lock()
+	h := e.hooks
+	e.mu.Unlock()
+	return h
+}
+
 // Handle evaluates findings against the 0..5 escalation ladder and executes
 // guarded mitigations while persisting full explainability decisions.
 // When disabled after panic, findings are ignored without modifying firewall state.
@@ -212,6 +227,7 @@ func (e *Engine) ManualUnban(ctx context.Context, prefix netip.Prefix) error {
 		return err
 	}
 
+	hooks := e.selfLearningHooks()
 	for i := range bans {
 		b := &bans[i]
 		if b.Rule.Prefix != pfx {
@@ -224,6 +240,9 @@ func (e *Engine) ManualUnban(ctx context.Context, prefix netip.Prefix) error {
 			if delErr := e.st.Delete(ctx, store.BucketBans, b.Rule.ID); delErr != nil {
 				return delErr
 			}
+		}
+		if hooks.OnFalsePositive != nil && b.ServiceID != "" && b.Detector != "" {
+			hooks.OnFalsePositive(ctx, b.ServiceID, b.Detector)
 		}
 	}
 

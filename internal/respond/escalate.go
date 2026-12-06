@@ -51,12 +51,23 @@ type plannedTarget struct {
 func (e *Engine) handleFinding(ctx context.Context, f detect.Finding) ([]Decision, error) {
 	now := e.clk.Now().UTC()
 	inc := e.getOrOpenIncident(f, now)
+	hooks := e.selfLearningHooks()
 
 	if f.Category == detect.CategoryOverCapacity {
 		return e.recordSingleDecision(ctx, inc, f, LevelOverCapacity, ActionOverCapacityAlert, f.ServiceID, time.Time{})
 	}
 	if f.Evidence.Confidence < defaults.BaselineConfidenceReady {
 		return e.recordSingleDecision(ctx, inc, f, LevelObserve, ActionObserve, f.ServiceID, time.Time{})
+	}
+	if f.DstPort > 0 && hooks.PortWarmupCheck != nil && hooks.PortWarmupCheck(f.DstPort) {
+		f.Evidence.Summary += " (shadow warm-up: learning new port baseline)"
+		return e.recordSingleDecision(ctx, inc, f, LevelObserve, ActionObserve, f.ServiceID, time.Time{})
+	}
+	if hooks.AutoTuneScale != nil && f.Evidence.Threshold > 0 {
+		if scale := hooks.AutoTuneScale(f.ServiceID, f.Detector); scale > 1.0 && f.Evidence.Observed < f.Evidence.Threshold*scale {
+			f.Evidence.Summary += fmt.Sprintf(" (self-healed FP threshold %.2fx)", scale)
+			return e.recordSingleDecision(ctx, inc, f, LevelObserve, ActionObserve, f.ServiceID, time.Time{})
+		}
 	}
 	if f.Spoofed || len(f.Sources) == 0 {
 		return e.applyShieldMode(ctx, inc, f, now)
@@ -94,6 +105,7 @@ func (e *Engine) planBanTargets(f detect.Finding, now time.Time) []plannedTarget
 	seen := make(map[netip.Prefix]struct{}, limit)
 	var v6Targets []plannedTarget
 	checkPlayerShield := f.Category != detect.CategorySSHBrute && f.Category != detect.CategoryWebBrute
+	hooks := e.selfLearningHooks()
 
 	for _, raw := range f.Sources[:limit] {
 		ip := netx.NormalizeAddr(raw)
@@ -105,7 +117,7 @@ func (e *Engine) planBanTargets(f detect.Finding, now time.Time) []plannedTarget
 				continue
 			}
 		}
-		if checkPlayerShield && e.players.IsProtected(ip, now) {
+		if checkPlayerShield && e.isSelfLearningExempt(ip, now, hooks) {
 			continue
 		}
 
@@ -221,7 +233,12 @@ func (e *Engine) mitigatePrefix(
 		e.logger.WarnContext(ctx, "firewall guard rejected rule", "target", pfx.String(), "err", guardErr)
 		return mitigateResult{guardErr: guardErr}, nil
 	}
-	if err := e.persistBan(ctx, BanRecord{Rule: rule, ExpiresAt: rule.ExpiresAt()}); err != nil {
+	if err := e.persistBan(ctx, BanRecord{
+		Rule:      rule,
+		ServiceID: f.ServiceID,
+		Detector:  f.Detector,
+		ExpiresAt: rule.ExpiresAt(),
+	}); err != nil {
 		return mitigateResult{}, err
 	}
 
@@ -351,6 +368,19 @@ func (e *Engine) persistDecision(ctx context.Context, dec Decision) error {
 		return nil
 	}
 	return e.st.PutJSON(ctx, store.BucketDecisions, dec.ID, dec)
+}
+
+func (e *Engine) isSelfLearningExempt(ip netip.Addr, now time.Time, hooks SelfLearningHooks) bool {
+	if e.players.IsProtected(ip, now) {
+		return true
+	}
+	if hooks.OutboundPeerCheck != nil && hooks.OutboundPeerCheck(ip) {
+		return true
+	}
+	if hooks.TrustedRegularCheck != nil && hooks.TrustedRegularCheck(ip) {
+		return true
+	}
+	return false
 }
 
 func (e *Engine) nextID(prefix string) string {

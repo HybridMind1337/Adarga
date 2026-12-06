@@ -17,6 +17,7 @@ import (
 	"github.com/hybridmind1337/adarga/internal/detect"
 	"github.com/hybridmind1337/adarga/internal/discovery"
 	"github.com/hybridmind1337/adarga/internal/fleet"
+	"github.com/hybridmind1337/adarga/internal/learn"
 	"github.com/hybridmind1337/adarga/internal/metrics"
 	"github.com/hybridmind1337/adarga/internal/notify"
 	"github.com/hybridmind1337/adarga/internal/protocol"
@@ -62,6 +63,14 @@ func (a *App) Run(ctx context.Context) error {
 	if a.fleetCli != nil {
 		g.Go(func() error { return a.fleetCli.Run(gCtx) })
 	}
+	if a.conntrackSrc != nil {
+		g.Go(func() error {
+			if err := a.conntrackSrc.Run(gCtx); err != nil && gCtx.Err() == nil {
+				a.log.WarnContext(gCtx, "conntrack handshake source stopped", "error", err)
+			}
+			return nil
+		})
+	}
 
 	return g.Wait()
 }
@@ -96,6 +105,7 @@ func (a *App) runDiscoveryWatch(ctx context.Context) error {
 				a.invMu.Unlock()
 				a.guard.SetSSHPorts(extractSSHPorts(delta.Snapshot))
 				a.syncGameProtection(delta.Snapshot)
+				a.markAddedPortsForWarmup(delta.AddedServices)
 				a.intelEng.SetLocalSubnets(delta.Snapshot.Network.LocalSubnets)
 				if err := a.wl.SeedFromInventory(ctx, delta.Snapshot); err != nil {
 					a.log.WarnContext(ctx, "failed to refresh whitelist from inventory delta", "error", err)
@@ -217,6 +227,7 @@ func (a *App) evaluateTick(ctx context.Context) {
 
 	confirmedAttack := hasConfidentFinding(allFindings)
 	a.observeTrafficBaselines(traffic, now, confirmedAttack)
+	a.observeOutboundPeers(traffic, now, confirmedAttack)
 	a.recordBaselineSamples(samples, confirmedAttack)
 
 	if len(allFindings) > 0 {
@@ -371,6 +382,7 @@ func (a *App) observeActiveGamePlayers(_ discovery.Inventory, traffic metrics.Sn
 		}
 		if t.Packets >= uint64(defaults.MinSingleIPFloodPPS) {
 			a.coord.RevokeActivePlayer(t.SrcIP)
+			a.outboundPeers.Revoke(t.SrcIP)
 			continue
 		}
 		if t.Packets >= 1 && t.Packets <= respond.MaxLegitPlayerPPS {
@@ -482,6 +494,10 @@ func (a *App) publishMetrics(ctx context.Context, traffic metrics.Snapshot) {
 	if a.capSrc != nil {
 		capStats = a.capSrc.Stats()
 	}
+	var conntrackUtil float64
+	if ctStats, ctErr := learn.ReadConntrackStats(); ctErr == nil {
+		conntrackUtil = ctStats.Ratio
+	}
 	a.metricsS.Update(api.MetricsSnapshot{
 		IngressPPS:            traffic.IngressPPS,
 		IngressBPS:            traffic.IngressBPS,
@@ -490,6 +506,7 @@ func (a *App) publishMetrics(ctx context.Context, traffic metrics.Snapshot) {
 		DroppedPPS:            traffic.DroppedPPS,
 		ActiveBans:            len(bans),
 		ActiveXDPFilters:      capStats.ActiveFilters,
+		ConntrackUtilization:  conntrackUtil,
 		ObserveOnly:           a.guard.ObserveOnly(),
 		ProtectionDisabled:    a.coord.IsDisabled(),
 		CaptureSamplesEmitted: capStats.SamplesEmitted,

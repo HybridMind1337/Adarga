@@ -16,6 +16,11 @@ export interface NodeWorkload {
   protected_ports: number;
   protected_players?: number;
   subnet_expansion_disabled?: boolean;
+  baseline_readiness_pct?: number;
+  trusted_regulars?: number;
+  outbound_peers?: number;
+  warmup_ports?: number[];
+  auto_tune_adjustments?: number;
 }
 
 export interface NodeHeartbeat {

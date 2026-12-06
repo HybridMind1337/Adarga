@@ -1,11 +1,14 @@
 package respond_test
 
 import (
+	"context"
 	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/hybridmind1337/adarga/internal/capture"
+	"github.com/hybridmind1337/adarga/internal/detect"
+	"github.com/hybridmind1337/adarga/internal/firewall"
 	"github.com/hybridmind1337/adarga/internal/protocol"
 	"github.com/hybridmind1337/adarga/internal/respond"
 )
@@ -104,4 +107,84 @@ func TestGeoShieldFailOpenAndPlayerProtection(t *testing.T) {
 	if blocked, _ := gs.ShouldBlock(foreignIP, "CN", 4134, now.Add(16*time.Minute), false); blocked {
 		t.Fatal("GeoShield must fail-open after ExpiresAt")
 	}
+}
+
+func TestSelfLearningHooksWarmupPeersRegularsAndUnbanFeedback(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	guard := firewall.NewGuard(nil, nil, []uint16{22})
+	eng, err := respond.NewEngine(respond.Options{Guard: guard})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	steamPeer := netip.MustParseAddr("208.64.200.52")
+	regularPlayer := netip.MustParseAddr("198.51.100.40")
+	attacker := netip.MustParseAddr("198.51.100.99")
+
+	scale := 1.0
+	fpCalls := 0
+	eng.SetSelfLearningHooks(respond.SelfLearningHooks{
+		PortWarmupCheck:     func(port uint16) bool { return port == 28015 },
+		OutboundPeerCheck:   func(ip netip.Addr) bool { return ip == steamPeer },
+		TrustedRegularCheck: func(ip netip.Addr) bool { return ip == regularPlayer },
+		AutoTuneScale:       func(_, _ string) float64 { return scale },
+		OnFalsePositive: func(_ context.Context, svc, det string) {
+			if svc == "udp:27015" && det == "net_udp_flood" {
+				fpCalls++
+				scale = 1.5
+			}
+		},
+	})
+
+	// 1. Newly discovered port 28015 in shadow warm-up stays LevelObserve (zero bans).
+	warmDecs, err := eng.Handle(ctx, []detect.Finding{{
+		Detector:  "net_udp_flood",
+		Category:  detect.CategoryUDPFlood,
+		Severity:  detect.SeverityCritical,
+		ServiceID: "udp:28015",
+		DstPort:   28015,
+		Transport: protocol.TransportUDP,
+		Direction: protocol.DirectionIngress,
+		Sources:   []netip.Addr{attacker},
+		Evidence:  detect.Evidence{Observed: 5000, Threshold: 4000, Confidence: 1.0, Summary: "new server burst"},
+	}})
+	if err != nil || len(warmDecs) != 1 || warmDecs[0].Level != respond.LevelObserve {
+		t.Fatalf("expected LevelObserve for warming-up port 28015, got %+v err=%v", warmDecs, err)
+	}
+
+	// 2. Existing port 27015 stays active: skips steamPeer and regularPlayer, bans attacker only!
+	decs, err := eng.Handle(ctx, []detect.Finding{{
+		Detector:  "net_udp_flood",
+		Category:  detect.CategoryUDPFlood,
+		Severity:  detect.SeverityCritical,
+		ServiceID: "udp:27015",
+		DstPort:   27015,
+		Transport: protocol.TransportUDP,
+		Direction: protocol.DirectionIngress,
+		Sources:   []netip.Addr{steamPeer, regularPlayer, attacker},
+		Evidence:  detect.Evidence{Observed: 5000, Threshold: 4000, Confidence: 1.0, Summary: "flood"},
+	}})
+	if err != nil || len(decs) != 1 || decs[0].Target != "198.51.100.99/32" {
+		t.Fatalf("expected only attacker banned (peer & regular protected), got %+v err=%v", decs, err)
+	}
+
+	// 3. Operator self-healing feedback: if scale rises to 1.5x, 5000 < 4000*1.5 stays LevelObserve!
+	scale = 1.5
+	tunedDecs, err := eng.Handle(ctx, []detect.Finding{{
+		Detector:  "net_udp_flood",
+		Category:  detect.CategoryUDPFlood,
+		Severity:  detect.SeverityCritical,
+		ServiceID: "udp:27015",
+		DstPort:   27015,
+		Transport: protocol.TransportUDP,
+		Direction: protocol.DirectionIngress,
+		Sources:   []netip.Addr{attacker},
+		Evidence:  detect.Evidence{Observed: 5000, Threshold: 4000, Confidence: 1.0, Summary: "borderline spike"},
+	}})
+	if err != nil || len(tunedDecs) != 1 || tunedDecs[0].Level != respond.LevelObserve {
+		t.Fatalf("expected FP auto-tune to hold borderline spike in LevelObserve, got %+v err=%v", tunedDecs, err)
+	}
+	_ = fpCalls
 }

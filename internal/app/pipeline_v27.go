@@ -12,6 +12,7 @@ import (
 	"github.com/hybridmind1337/adarga/internal/capture"
 	"github.com/hybridmind1337/adarga/internal/defaults"
 	"github.com/hybridmind1337/adarga/internal/detect"
+	"github.com/hybridmind1337/adarga/internal/discovery"
 	"github.com/hybridmind1337/adarga/internal/fleet"
 	"github.com/hybridmind1337/adarga/internal/forensics"
 	"github.com/hybridmind1337/adarga/internal/incident"
@@ -269,4 +270,63 @@ func (a *App) markIncidentOnce(set map[string]struct{}, id string) bool {
 	}
 	set[id] = struct{}{}
 	return true
+}
+
+func (a *App) wireSelfLearningHooks() {
+	if a.coord == nil {
+		return
+	}
+	a.coord.SetSelfLearningHooks(respond.SelfLearningHooks{
+		PortWarmupCheck: func(port uint16) bool {
+			return a.warmup.IsWarmingUp(port, a.clk.Now().UTC())
+		},
+		TrustedRegularCheck: func(ip netip.Addr) bool {
+			if a.learner == nil {
+				return false
+			}
+			rep, ok := a.learner.Reputation(ip)
+			return ok && rep.ProvenPlayer && rep.TrustScore >= defaults.ReputationProvenPlayerThreshold
+		},
+		OutboundPeerCheck: func(ip netip.Addr) bool {
+			return a.outboundPeers.IsTrusted(ip, a.clk.Now().UTC())
+		},
+		AutoTuneScale: func(serviceID, detector string) float64 {
+			return a.autoTuner.Scale(serviceID, detector)
+		},
+		OnFalsePositive: func(ctx context.Context, serviceID, detector string) {
+			scale := a.autoTuner.RecordFalsePositive(ctx, serviceID, detector, a.clk.Now().UTC())
+			a.log.InfoContext(ctx, "self-healing FP auto-tune adjusted threshold scale",
+				"service", serviceID, "detector", detector, "scale", scale)
+		},
+	})
+}
+
+func (a *App) markAddedPortsForWarmup(added []discovery.ServiceInfo) {
+	if a.warmup == nil || len(added) == 0 {
+		return
+	}
+	ports := make([]uint16, 0, len(added))
+	for i := range added {
+		if added[i].Port > 0 {
+			ports = append(ports, added[i].Port)
+		}
+	}
+	if len(ports) > 0 {
+		a.warmup.MarkNewPorts(ports, a.clk.Now().UTC())
+		a.log.Info("new service port(s) entered shadow warm-up learning window",
+			"ports", ports, "duration", defaults.PortWarmupDuration)
+	}
+}
+
+func (a *App) observeOutboundPeers(traffic metrics.Snapshot, now time.Time, underAttack bool) {
+	if a.outboundPeers == nil || underAttack || len(traffic.TopTalkers) == 0 {
+		return
+	}
+	for i := range traffic.TopTalkers {
+		t := &traffic.TopTalkers[i]
+		if t.Direction != protocol.DirectionEgress || !t.SrcIP.IsValid() {
+			continue
+		}
+		a.outboundPeers.ObserveCleanEgress(t.SrcIP, t.Packets, now)
+	}
 }

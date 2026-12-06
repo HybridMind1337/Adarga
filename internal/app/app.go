@@ -13,6 +13,7 @@ import (
 	"github.com/hybridmind1337/adarga/internal/api"
 	"github.com/hybridmind1337/adarga/internal/capture"
 	"github.com/hybridmind1337/adarga/internal/config"
+	"github.com/hybridmind1337/adarga/internal/defaults"
 	"github.com/hybridmind1337/adarga/internal/detect"
 	_ "github.com/hybridmind1337/adarga/internal/detect/host" // Register host integrity detector.
 	detlog "github.com/hybridmind1337/adarga/internal/detect/log"
@@ -57,30 +58,34 @@ type App struct {
 	log       *slog.Logger
 	startedAt time.Time
 
-	st           *store.Store
-	disc         discovery.Discoverer
-	wl           *whitelist.List
-	fwBackend    firewall.Backend
-	guard        *firewall.Guard
-	capSrc       capture.Source
-	collector    *metrics.Collector
-	learner      *learn.StoreEngine
-	detectors    []detect.Detector
-	coord        *respond.Engine
-	intelEng     *intel.Engine
-	recorder     *forensics.Recorder
-	incRepo      *forensics.IncidentRepository
-	notifier     notify.Notifier
-	disp         *notify.Dispatcher
-	control      *api.ControlServer
-	metricsS     *api.MetricsServer
-	upd          *updater.Client
-	cfEsc        *respond.CloudflareEscalator
-	journal      *detlog.JournaldStream
-	sshDet       *detlog.SSHDetector
-	fleetCli     *fleet.Client
-	geoShield    *respond.GeoShield
-	sigExtractor *signature.StatisticalExtractor
+	st            *store.Store
+	disc          discovery.Discoverer
+	wl            *whitelist.List
+	fwBackend     firewall.Backend
+	guard         *firewall.Guard
+	capSrc        capture.Source
+	collector     *metrics.Collector
+	learner       *learn.StoreEngine
+	detectors     []detect.Detector
+	coord         *respond.Engine
+	intelEng      *intel.Engine
+	recorder      *forensics.Recorder
+	incRepo       *forensics.IncidentRepository
+	notifier      notify.Notifier
+	disp          *notify.Dispatcher
+	control       *api.ControlServer
+	metricsS      *api.MetricsServer
+	upd           *updater.Client
+	cfEsc         *respond.CloudflareEscalator
+	journal       *detlog.JournaldStream
+	sshDet        *detlog.SSHDetector
+	fleetCli      *fleet.Client
+	geoShield     *respond.GeoShield
+	sigExtractor  *signature.StatisticalExtractor
+	conntrackSrc  *learn.ConntrackHandshakeSource
+	warmup        *learn.PortWarmupTracker
+	outboundPeers *learn.OutboundPeerTrust
+	autoTuner     *learn.FeedbackAutoTuner
 
 	invMu        sync.RWMutex
 	inv          discovery.Inventory
@@ -135,19 +140,21 @@ func initBaseApp(opts Options) *App {
 		}
 	}
 	return &App{
-		version:      opts.Version,
-		cfg:          opts.Config,
-		clk:          clk,
-		log:          logger,
-		startedAt:    clk.Now().UTC(),
-		detectors:    instantiateDetectors(),
-		recorder:     forensics.NewRecorder(forensics.Options{OutputDir: opts.Config.ForensicsDir}),
-		metricsS:     api.NewMetricsServer(opts.Config.MetricsAddr),
-		geoShield:    respond.NewGeoShield(),
-		sigExtractor: signature.NewExtractor(),
-		manualPorts:  manualPorts,
-		notifiedIncs: make(map[string]struct{}),
-		dumpedPCAPs:  make(map[string]struct{}),
+		version:       opts.Version,
+		cfg:           opts.Config,
+		clk:           clk,
+		log:           logger,
+		startedAt:     clk.Now().UTC(),
+		detectors:     instantiateDetectors(),
+		recorder:      forensics.NewRecorder(forensics.Options{OutputDir: opts.Config.ForensicsDir}),
+		metricsS:      api.NewMetricsServer(opts.Config.MetricsAddr),
+		geoShield:     respond.NewGeoShield(),
+		sigExtractor:  signature.NewExtractor(),
+		warmup:        learn.NewPortWarmupTracker(defaults.PortWarmupDuration),
+		outboundPeers: learn.NewOutboundPeerTrust(defaults.OutboundPeerTrustTTL),
+		manualPorts:   manualPorts,
+		notifiedIncs:  make(map[string]struct{}),
+		dumpedPCAPs:   make(map[string]struct{}),
 	}
 }
 
@@ -259,6 +266,9 @@ func (a *App) initEngines(ctx context.Context, opts Options) error {
 		return fmt.Errorf("init learn engine: %w", err)
 	}
 	a.learner = learner
+	a.conntrackSrc = learn.NewConntrackHandshakeSource(a.learner, a.clk)
+	a.autoTuner = learn.NewFeedbackAutoTuner(ctx, a.st)
+	a.wireSelfLearningHooks()
 	if capErr := a.initCapture(ctx, opts); capErr != nil {
 		return capErr
 	}
@@ -402,16 +412,22 @@ func (a *App) syncGameProtection(inv discovery.Inventory) {
 
 func (a *App) fleetWorkloadSnapshot() *fleet.NodeWorkload {
 	a.invMu.RLock()
-	inv := a.inv
+	prof := a.workloadProf
 	a.invMu.RUnlock()
 
-	prof := discovery.SummarizeWorkloads(inv)
 	protectedPorts := len(prof.ProtectedGamePorts()) + len(a.cfg.ProtectedPorts)
 	var protectedPlayers int
 	var noSubnetExp bool
 	if a.coord != nil {
 		protectedPlayers = a.coord.ActiveProtectedPlayers()
 		noSubnetExp = a.coord.SubnetExpansionDisabled()
+	}
+	now := a.clk.Now().UTC()
+	const percentScale = 100
+	var readinessPct, regulars int
+	if a.learner != nil {
+		readinessPct = int(a.learner.Readiness("host") * percentScale)
+		regulars = a.learner.TrustedRegularsCount()
 	}
 	return &fleet.NodeWorkload{
 		GameServers:             prof.TotalGameServers,
@@ -421,6 +437,11 @@ func (a *App) fleetWorkloadSnapshot() *fleet.NodeWorkload {
 		ProtectedPorts:          protectedPorts,
 		ProtectedPlayers:        protectedPlayers,
 		SubnetExpansionDisabled: noSubnetExp,
+		BaselineReadinessPct:    readinessPct,
+		TrustedRegulars:         regulars,
+		OutboundPeers:           a.outboundPeers.ActiveCount(now),
+		WarmupPorts:             a.warmup.ActivePorts(now),
+		AutoTuneAdjustments:     a.autoTuner.AdjustmentCount(),
 	}
 }
 

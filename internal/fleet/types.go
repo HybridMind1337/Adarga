@@ -81,8 +81,8 @@ type NodeService struct {
 	Confirmed bool   `json:"confirmed"`
 }
 
-// NodeWorkload reports how many game servers Adarga auto-discovered on a VPS
-// and the dynamically scaled ingress/egress PPS protection floors derived from them.
+// NodeWorkload reports how many game servers Adarga auto-discovered on a VPS,
+// dynamically scaled PPS protection floors, and autonomous self-learning state.
 type NodeWorkload struct {
 	GameServers             int            `json:"game_servers"`
 	ByProtocol              map[string]int `json:"by_protocol,omitempty"`
@@ -91,6 +91,11 @@ type NodeWorkload struct {
 	ProtectedPorts          int            `json:"protected_ports"`
 	ProtectedPlayers        int            `json:"protected_players"`
 	SubnetExpansionDisabled bool           `json:"subnet_expansion_disabled"`
+	BaselineReadinessPct    int            `json:"baseline_readiness_pct,omitempty"`
+	TrustedRegulars         int            `json:"trusted_regulars,omitempty"`
+	OutboundPeers           int            `json:"outbound_peers,omitempty"`
+	WarmupPorts             []uint16       `json:"warmup_ports,omitempty"`
+	AutoTuneAdjustments     int            `json:"auto_tune_adjustments,omitempty"`
 }
 
 // NodeHeartbeat reports live health, capture/firewall state, discovered services,

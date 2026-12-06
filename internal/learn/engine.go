@@ -145,6 +145,22 @@ func (e *StoreEngine) Readiness(serviceID string) float64 {
 	return best
 }
 
+// TrustedRegularsCount returns how many persisted handshake-verified IPs currently
+// qualify as proven regular players/clients in the bounded reputation LRU.
+func (e *StoreEngine) TrustedRegularsCount() int {
+	if e == nil || e.rep == nil {
+		return 0
+	}
+	count := 0
+	e.rep.Range(func(_ netip.Addr, rep Reputation) bool {
+		if rep.ProvenPlayer && rep.TrustScore >= defaults.ReputationProvenPlayerThreshold {
+			count++
+		}
+		return true
+	})
+	return count
+}
+
 // RecordHandshake records a verified bidirectional handshake into the bounded
 // reputation LRU. Unverified calls (ProofNone) are unconditionally ignored so
 // spoofed single-packet floods can NEVER allocate reputation state.
