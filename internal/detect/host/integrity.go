@@ -121,12 +121,13 @@ func (d *IntegrityDetector) EvaluateSnapshot(cur Snapshot) []detect.Finding {
 func (d *IntegrityDetector) checkNewPorts(cur *Snapshot) []detect.Finding {
 	var out []detect.Finding
 	for port, proc := range cur.ListeningPorts {
-		if _, known := d.baseline.ListeningPorts[port]; !known {
-			f := d.hostFinding(detect.SeverityWarning, fmt.Sprintf("port:%d", port),
-				fmt.Sprintf("unexpected new listening port %d opened by process %q", port, proc), cur.CapturedAt)
-			f.DstPort = port
-			out = append(out, f)
+		if _, known := d.baseline.ListeningPorts[port]; known || isAllowedHighCPU(proc) {
+			continue
 		}
+		f := d.hostFinding(detect.SeverityWarning, fmt.Sprintf("port:%d", port),
+			fmt.Sprintf("unexpected new listening port %d opened by process %q", port, proc), cur.CapturedAt)
+		f.DstPort = port
+		out = append(out, f)
 	}
 	return out
 }

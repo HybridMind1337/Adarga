@@ -2,6 +2,14 @@
 
 All notable changes to **Adarga** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [v2.8.2] - 2026-12-06
+
+### Fixed
+- **PortScan False-Positive Hardening (`internal/detect/net/conntrack_scan.go`):** Ignored inbound UDP replies on ephemeral local ports (`>= 32768`, e.g. Cloudflare/Google DNS `1.1.1.1`/`8.8.8.8`, NTP, Discord voice, Steam Master) and server-browser refreshes across discovered multiplayer game ports so neither DNS resolvers nor game players are ever falsely banned as port scanners.
+- **Nginx/Apache Distributed L7 Visitor Protection (`internal/detect/log/web.go`):** Distributed URL and User-Agent L7 findings now only add an IP to `Sources` if that specific IP personally sent `>= 60 req/min`, preventing normal 6-req/min Chrome visitors on popular pages from ever being banned, and ignored RFC1918 internal proxy/Docker IPs.
+- **SYN Flood Per-IP Floor (`internal/detect/net/syn_flood.go`):** Required `>= 40 PPS` (`MinSingleIPSYNFloodPPS`) per source before including an IP in SYN flood ban targets so normal HTTPS/Minecraft/WoW users opening 1–5 connections are never swept into bans.
+- **ShieldMode & Host Integrity Safety (`internal/respond/escalate.go`, `internal/detect/host/integrity.go`):** Restricted TCP port-wide shield rate-limiting strictly to L4 `CategorySYNFlood` (never throttling Nginx/Apache L7 HTTPS traffic or host integrity advisories), made `CategoryHostCompromise`/`CategoryConntrack` strictly advisory (`LevelObserve`), and stopped allowlisted game/web/bot/db daemons from spamming repeat `new listening port` warnings.
+
 ## [v2.8.1] - 2026-12-06
 
 ### Fixed

@@ -113,7 +113,7 @@ type webBatch struct {
 
 func (d *WebDetector) processLine(line string, at time.Time, acc *webBatch) {
 	ev, ok := d.parseAccessLine(line)
-	if !ok || ev.clientIP.IsLoopback() {
+	if !ok || ev.clientIP.IsLoopback() || ev.clientIP.IsPrivate() {
 		return
 	}
 
@@ -204,7 +204,16 @@ func (d *WebDetector) buildDimensionFinding(
 	threshold float64,
 	at time.Time,
 ) detect.Finding {
-	sources, _ := topOffenders(rec.sources, defaults.MaxFindingSources)
+	// Only include individual IPs that personally exceeded WebL7DistributedMinPerIPReq
+	// so normal visitors (e.g. 6 req/min Chrome users hitting "/") are NEVER banned
+	// when a popular page or distributed botnet crosses the aggregate threshold.
+	abusers := make(map[netip.Addr]int)
+	for ip, cnt := range rec.sources {
+		if cnt >= defaults.WebL7DistributedMinPerIPReq {
+			abusers[ip] = cnt
+		}
+	}
+	sources, _ := topOffenders(abusers, defaults.MaxFindingSources)
 	return detect.Finding{
 		Detector:  d.Name(),
 		Category:  detect.CategoryL7Flood,
@@ -214,7 +223,7 @@ func (d *WebDetector) buildDimensionFinding(
 		Transport: protocol.TransportTCP,
 		Direction: protocol.DirectionIngress,
 		Sources:   sources,
-		Spoofed:   false,
+		Spoofed:   len(sources) == 0,
 		Evidence: detect.Evidence{
 			Metric:     metrics.MetricHTTPReqRate,
 			Observed:   float64(rec.count),

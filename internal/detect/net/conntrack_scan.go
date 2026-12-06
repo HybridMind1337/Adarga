@@ -10,14 +10,16 @@ import (
 	"github.com/hybridmind1337/adarga/internal/capture"
 	"github.com/hybridmind1337/adarga/internal/defaults"
 	"github.com/hybridmind1337/adarga/internal/detect"
+	"github.com/hybridmind1337/adarga/internal/discovery"
 	"github.com/hybridmind1337/adarga/internal/kit/lru"
 	"github.com/hybridmind1337/adarga/internal/metrics"
 	"github.com/hybridmind1337/adarga/internal/protocol"
 )
 
 const (
-	tcpFlagSYN = 0x02
-	tcpFlagACK = 0x10
+	tcpFlagSYN       = 0x02
+	tcpFlagACK       = 0x10
+	ephemeralPortMin = 32768
 )
 
 func init() {
@@ -125,10 +127,11 @@ func (d *PortScanDetector) collectFlaggedScanners(snap detect.Snapshot) map[neti
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	prof := discovery.SummarizeWorkloads(snap.Inventory)
 	flagged := make(map[netip.Addr]int)
 	for i := range snap.Samples {
 		s := snap.Samples[i]
-		if !isScanCandidate(s, snap) {
+		if !isScanCandidate(s, snap, prof) {
 			continue
 		}
 		rec := d.sources.Update(s.SrcIP, func(cur scanRecord, exists bool) scanRecord {
@@ -148,7 +151,7 @@ func (d *PortScanDetector) collectFlaggedScanners(snap detect.Snapshot) map[neti
 	return flagged
 }
 
-func isScanCandidate(s capture.PacketSample, snap detect.Snapshot) bool {
+func isScanCandidate(s capture.PacketSample, snap detect.Snapshot, prof discovery.WorkloadProfile) bool {
 	if s.Direction != protocol.DirectionIngress || s.DstPort == 0 || !s.SrcIP.IsValid() {
 		return false
 	}
@@ -156,6 +159,21 @@ func isScanCandidate(s capture.PacketSample, snap detect.Snapshot) bool {
 		return false
 	}
 	if s.Transport == protocol.TransportTCP && ((s.TCPFlags&tcpFlagSYN) == 0 || (s.TCPFlags&tcpFlagACK) != 0) {
+		return false
+	}
+	// Ignore inbound UDP replies arriving on ephemeral local client ports (e.g. DNS
+	// 1.1.1.1/8.8.8.8, NTP, Discord voice, Steam Master) unless that port is an
+	// actual listening game/service port, and ignore server-browser pings across
+	// discovered multiplayer game ports hosted on this VPS.
+	if s.Transport == protocol.TransportUDP {
+		if prof.IsGameUDPPort(s.DstPort) {
+			return false
+		}
+		if s.DstPort >= ephemeralPortMin {
+			return false
+		}
+	}
+	if s.Transport == protocol.TransportTCP && prof.IsGameTCPPort(s.DstPort) {
 		return false
 	}
 	if snap.Baseline != nil {

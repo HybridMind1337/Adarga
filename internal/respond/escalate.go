@@ -56,6 +56,11 @@ func (e *Engine) handleFinding(ctx context.Context, f detect.Finding) ([]Decisio
 	if f.Category == detect.CategoryOverCapacity {
 		return e.recordSingleDecision(ctx, inc, f, LevelOverCapacity, ActionOverCapacityAlert, f.ServiceID, time.Time{})
 	}
+	// Host integrity / compromise alerts are advisory-only and must never install
+	// port-wide firewall shield rules against local services.
+	if f.Category == detect.CategoryHostCompromise || f.Category == detect.CategoryConntrack {
+		return e.recordSingleDecision(ctx, inc, f, LevelObserve, ActionObserve, f.ServiceID, time.Time{})
+	}
 	if f.Evidence.Confidence < defaults.BaselineConfidenceReady {
 		return e.recordSingleDecision(ctx, inc, f, LevelObserve, ActionObserve, f.ServiceID, time.Time{})
 	}
@@ -266,12 +271,11 @@ func (e *Engine) mitigatePrefix(
 
 func (e *Engine) applyShieldMode(ctx context.Context, inc *incident.Incident, f detect.Finding, now time.Time) ([]Decision, error) {
 	var expires time.Time
-	// Never install a blind port-wide rate-limit on UDP ports: busy game servers
-	// (e.g. 32-slot CS 1.6 / GoldSrc / Source / FiveM) multiplex thousands of
-	// legitimate player PPS on one UDP port, so a port-wide cap causes SZ_GetSpace
-	// overflows and disconnects active players. UDP mitigation uses per-attacker IP
-	// drops or narrow XDP payload signatures instead.
-	if f.DstPort > 0 && f.Transport == protocol.TransportTCP {
+	// Never install a blind port-wide rate-limit on UDP ports (protects multiplexed
+	// game players) or on L7 HTTP/HTTPS web ports (protects normal browser page loads;
+	// distributed L7 uses per-abuser IP bans + optional Cloudflare Under Attack Mode).
+	// Port-wide TCP shield rate-limiting is restricted strictly to L4 TCP SYN floods.
+	if f.DstPort > 0 && f.Transport == protocol.TransportTCP && f.Category == detect.CategorySYNFlood {
 		rule := firewall.Rule{
 			ID:        e.nextID("shield"),
 			Action:    firewall.ActionRateLimit,

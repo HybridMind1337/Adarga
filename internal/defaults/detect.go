@@ -53,6 +53,16 @@ const (
 	// players send ~100-125 PPS max, so they can never be falsely banned.
 	MinSingleIPFloodPPS = 300.0
 
+	// MinSingleIPSYNFloodPPS is the minimum per-source PPS required before listing
+	// an individual IP during a TCP SYN flood so normal HTTPS/Minecraft/WoW users
+	// opening 1-5 connections are never swept into SYN flood ban lists.
+	MinSingleIPSYNFloodPPS = 40.0
+
+	// WebL7DistributedMinPerIPReq is the minimum requests/minute a single IP must
+	// personally send before being included as an individual ban target inside a
+	// distributed URL or User-Agent L7 flood (prevents banning 6-req/min Chrome users).
+	WebL7DistributedMinPerIPReq = 60
+
 	// MinICMPFloodFloorPPS is the minimum ICMP packets/sec required to declare an ICMP flood.
 	MinICMPFloodFloorPPS = 250.0
 

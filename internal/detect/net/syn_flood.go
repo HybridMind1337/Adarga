@@ -53,7 +53,7 @@ func (d *SYNFloodDetector) Evaluate(_ context.Context, snap detect.Snapshot) ([]
 			continue
 		}
 
-		sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportTCP, pr.Key.DstPort, 0)
+		sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportTCP, pr.Key.DstPort, uint64(defaults.MinSingleIPSYNFloodPPS))
 		findings = append(findings, detect.Finding{
 			Detector:  d.Name(),
 			Category:  detect.CategorySYNFlood,
