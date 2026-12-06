@@ -2,6 +2,25 @@
 
 All notable changes to **Adarga** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [2.6.0](https://github.com/HybridMind1337/Adarga/compare/v2.5.0...v2.6.0) (2026-12-06)
+
+
+### Features
+
+* **v2.6:** XDP game query shield, GeoShield, live SSE, Hub persistence, PCAPs, Telegram/Webhook & threat model ([4647c0a](https://github.com/HybridMind1337/Adarga/commit/4647c0aee622f4ba75a705c3b53559e9b65c97be))
+* **v2.7:** wire auto PCAP/signatures/live alerts/intel, hot-path cache, fleet bulk controls & doctor sysctl ([1373fb1](https://github.com/HybridMind1337/Adarga/commit/1373fb1517ecddf654534dfd94031d5b4e81c70e))
+* **v2.8:** conntrack regulars, per-port shadow warm-up, outbound peer trust, FP auto-tune & SOC telemetry ([a910a10](https://github.com/HybridMind1337/Adarga/commit/a910a103e194bb340f5bf05b7ef066823ffb0bf4))
+* **v3.0.0:** Enterprise Edition (adarga top, Level 5 upstream, multi-tenant RBAC) ([a2fa4bd](https://github.com/HybridMind1337/Adarga/commit/a2fa4bd00871827c7de70f7b980b4cb926523b5c))
+
+
+### Bug Fixes
+
+* **fleet:** sanitize nodeName against log injection (CWE-117 / CodeQL [#47](https://github.com/HybridMind1337/Adarga/issues/47)) ([e1a1613](https://github.com/HybridMind1337/Adarga/commit/e1a1613b008a51aeac09caf8a335ae10ab91087d))
+* **host:** require TCP SYN for egress scan & allowlist game/bot/web/db high-CPU procs ([715fc89](https://github.com/HybridMind1337/Adarga/commit/715fc898ccdbfcfcd3501bafbf26056dd7c86b34))
+* **test:** align netns rate-limit test with UDP game guard & update README ([5fd86cc](https://github.com/HybridMind1337/Adarga/commit/5fd86ccb76a1a3edea6235673fbccd5535ea6f56))
+* **v2.8.2:** eliminate PortScan DNS/game-browser, Web L7 visitor, SYN flood, and ShieldMode FPs ([80d85cd](https://github.com/HybridMind1337/Adarga/commit/80d85cd84c959195614cbf8c3731e37b9f568bee))
+* **web:** override postcss to ^8.5.34 to resolve 4 OSV advisories ([396e028](https://github.com/HybridMind1337/Adarga/commit/396e0281b82b331ddf55ed981aba3501249c363e))
+
 ## [v3.0.0] - 2026-12-06
 
 ### Added
