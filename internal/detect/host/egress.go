@@ -54,12 +54,15 @@ func (d *IntegrityDetector) EvaluateEgressSMTP(traffic metrics.Snapshot, at time
 	}}
 }
 
-// EvaluateEgressScan inspects outbound port activity for a compromised host
-// probing many distinct remote destination ports in a single metrics window.
+// EvaluateEgressScan inspects outbound TCP SYN initiations for a compromised
+// host probing many distinct remote destination ports in a single metrics window.
+// Outbound UDP/TCP replies to connected game players or web visitors have
+// SYNPPS == 0 (only pure outbound TCP SYNs without ACK increment SYNPPS in TC),
+// so busy game servers and Nginx/Apache never trigger false outbound scan alerts.
 func (d *IntegrityDetector) EvaluateEgressScan(traffic metrics.Snapshot, at time.Time) []detect.Finding {
 	distinctPorts := make(map[uint16]struct{})
 	for _, pr := range traffic.Ports {
-		if pr.Key.Direction != protocol.DirectionEgress || pr.PPS <= 0 {
+		if pr.Key.Direction != protocol.DirectionEgress || pr.Key.Transport != protocol.TransportTCP || pr.SYNPPS <= 0 {
 			continue
 		}
 		distinctPorts[pr.Key.DstPort] = struct{}{}
@@ -74,11 +77,11 @@ func (d *IntegrityDetector) EvaluateEgressScan(traffic metrics.Snapshot, at time
 		ServiceID: "egress:scan",
 		Direction: protocol.DirectionEgress,
 		Evidence: detect.Evidence{
-			Metric:     metrics.MetricPPS,
+			Metric:     metrics.MetricSYNPPS,
 			Observed:   float64(len(distinctPorts)),
 			Threshold:  defaults.EgressScanDistinctTargetsThreshold,
 			Confidence: 1.0,
-			Summary:    fmt.Sprintf("possible compromised VPS outbound port scan: %d distinct destination ports contacted", len(distinctPorts)),
+			Summary:    fmt.Sprintf("possible compromised VPS outbound TCP SYN port scan: %d distinct destination ports probed", len(distinctPorts)),
 		},
 		Timestamp: at,
 	}}

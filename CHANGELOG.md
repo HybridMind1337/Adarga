@@ -2,6 +2,12 @@
 
 All notable changes to **Adarga** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [v2.8.1] - 2026-12-06
+
+### Fixed
+- **Zero False-Positive Egress Scan on Game & Web Servers (`internal/detect/host/egress.go`):** Restricted `EvaluateEgressScan` strictly to pure outbound TCP SYN probes (`SYNPPS > 0`), eliminating false outbound port-scan alerts caused by outbound UDP/TCP reply traffic to 30+ connected game players or Nginx/Apache visitors on ephemeral client ports.
+- **Expanded Legitimate Workload High-CPU Allowlist (`internal/detect/host/integrity.go`):** Added `RustDedicated`, `worldserver`, `authserver`, `FXServer`, `bedrock_server`, `wings`, `nginx`, `apache2`, `httpd`, `caddy`, `php-fpm`, `node`, `bun`, `python3`, `dotnet`, `mysqld`, `mariadbd`, `postgres`, and `redis-server` so legitimate game servers, Discord bots, web servers, and databases never trigger false cryptominer alerts on CPU spikes.
+
 ## [v2.8.0] - 2026-12-06
 
 ### Added

@@ -121,12 +121,32 @@ func TestHostIntegrityDetectsCompromiseIndicatorsAndSMTPSpam(t *testing.T) {
 		t.Fatalf("EvaluateEgressSMTP got %+v, want 1 CategoryEgressAbuse finding", smtpFindings)
 	}
 
-	// 6. Outbound port scan detection.
+	// 6. Outbound port scan detection: pure TCP SYN probes trigger, whereas
+	//    100 outbound UDP/TCP reply packets to connected players/browsers MUST NOT.
+	replyPorts := make([]metrics.PortRate, 0, 100)
+	for i := range 100 {
+		replyPorts = append(replyPorts,
+			metrics.PortRate{
+				Key: metrics.PortKey{DstPort: uint16(40000 + i), Transport: protocol.TransportUDP, Direction: protocol.DirectionEgress},
+				PPS: 100.0,
+			},
+			metrics.PortRate{
+				Key:    metrics.PortKey{DstPort: uint16(50000 + i), Transport: protocol.TransportTCP, Direction: protocol.DirectionEgress},
+				PPS:    50.0,
+				ACKPPS: 50.0,
+			},
+		)
+	}
+	if fp := det.EvaluateEgressScan(metrics.Snapshot{Ports: replyPorts}, time.Now().UTC()); len(fp) != 0 {
+		t.Fatalf("outbound replies to 100 players/browsers must never trigger egress scan, got: %+v", fp)
+	}
+
 	scanPorts := make([]metrics.PortRate, 0, defaults.EgressScanDistinctTargetsThreshold)
 	for i := range defaults.EgressScanDistinctTargetsThreshold {
 		scanPorts = append(scanPorts, metrics.PortRate{
-			Key: metrics.PortKey{DstPort: uint16(1000 + i), Transport: protocol.TransportTCP, Direction: protocol.DirectionEgress},
-			PPS: 2.0,
+			Key:    metrics.PortKey{DstPort: uint16(1000 + i), Transport: protocol.TransportTCP, Direction: protocol.DirectionEgress},
+			PPS:    2.0,
+			SYNPPS: 2.0,
 		})
 	}
 	scanFindings := det.EvaluateEgressScan(metrics.Snapshot{Ports: scanPorts}, time.Now().UTC())
