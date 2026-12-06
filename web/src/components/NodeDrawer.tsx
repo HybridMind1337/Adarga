@@ -83,6 +83,11 @@ export function NodeDrawer({
               <h2 className="truncate font-mono text-base font-semibold text-ink">
                 {node.name}
               </h2>
+              {node.group && (
+                <span className="rounded border border-hairline-strong bg-surface-3 px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary">
+                  {node.group}
+                </span>
+              )}
               {node.protection_disabled ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-semantic-danger/30 bg-semantic-danger/10 px-2 py-0.5 text-[10px] font-medium text-semantic-danger">
                   <ShieldOff className="h-3 w-3" />

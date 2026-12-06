@@ -235,8 +235,28 @@ func (a *App) evaluateTick(ctx context.Context) {
 	}
 	a.enforceGeoShield(ctx, traffic, now)
 	a.handleCloudflareEscalation(ctx, allFindings, now)
+	a.handleUpstreamEscalation(ctx, allFindings, now)
 
 	a.publishMetrics(ctx, traffic)
+}
+
+func (a *App) handleUpstreamEscalation(ctx context.Context, findings []detect.Finding, now time.Time) {
+	if a.upstreamEsc == nil || !a.upstreamEsc.Enabled() || a.guard.ObserveOnly() || a.coord.IsDisabled() {
+		return
+	}
+	for i := range findings {
+		if findings[i].Category == detect.CategoryOverCapacity {
+			if err := a.upstreamEsc.Engage(ctx, now, defaults.ShieldModeTTL, findings[i].Evidence.Summary); err != nil {
+				a.log.WarnContext(ctx, "upstream level-5 escalation failed", "error", err)
+			}
+			return
+		}
+	}
+	if restored, err := a.upstreamEsc.RestoreIfExpired(ctx, now); err != nil {
+		a.log.WarnContext(ctx, "upstream level-5 restore failed", "error", err)
+	} else if restored {
+		a.log.InfoContext(ctx, "upstream level-5 mitigation restored after fail-open TTL")
+	}
 }
 
 func (a *App) handleTickFindings(

@@ -44,6 +44,7 @@ type HubOptions struct {
 	Token             string
 	ViewerToken       string
 	OperatorTokens    map[string]string
+	TenantViewers     []TenantViewer
 	Version           string
 	StaleAfter        time.Duration
 	MonitorInterval   time.Duration
@@ -69,6 +70,7 @@ type Hub struct {
 	token           string
 	viewerToken     string
 	operators       map[string]string
+	tenantViewers   []TenantViewer
 	version         string
 	staleAfter      time.Duration
 	monitorInterval time.Duration
@@ -143,6 +145,7 @@ func initBaseHub(token string, opts HubOptions) *Hub {
 		token:           token,
 		viewerToken:     strings.TrimSpace(opts.ViewerToken),
 		operators:       ops,
+		tenantViewers:   append([]TenantViewer(nil), opts.TenantViewers...),
 		version:         opts.Version,
 		staleAfter:      stale,
 		monitorInterval: monInterval,
@@ -331,6 +334,7 @@ func (h *Hub) ingestSyncLocked(ctx context.Context, req *SyncRequest, nodeName s
 	h.purgeExpiredLocked(now)
 
 	req.Node.Name = nodeName
+	req.Node.Group = sanitizeLogField(req.Node.Group)
 	req.Node.LastSeen = now
 	req.Node.Online = true
 	if len(h.nodes) < MaxFleetNodes || h.hasNodeLocked(nodeName) {
@@ -401,12 +405,18 @@ func (h *Hub) handleSnapshot(w http.ResponseWriter, _ *http.Request, id authIden
 	audit := h.copyAuditLocked()
 	history := h.copyHistoryLocked()
 	pcaps := h.sortedPCAPsLocked()
+	if id.scopeGroup != "" {
+		nodes, bans, incidents, pcaps = h.filterSnapshotForScopeLocked(id.scopeGroup, nodes, bans, incidents, pcaps)
+		audit = nil
+		wl = nil
+	}
 	h.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, Snapshot{
 		HubVersion:   h.version,
 		Role:         id.role,
 		Actor:        id.actor,
+		ScopeGroup:   id.scopeGroup,
 		GeoIPEnabled: h.asnDB != nil || h.countryDB != nil,
 		GeoShield:    h.geoShield.Snapshot(now),
 		ServerTime:   now,

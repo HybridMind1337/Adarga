@@ -52,8 +52,20 @@ type FleetConfig struct {
 	HubURL       string `json:"hub_url,omitempty"`
 	Token        string `json:"token,omitempty"`
 	NodeName     string `json:"node_name,omitempty"`
+	Group        string `json:"group,omitempty"`
 	ShareBans    bool   `json:"share_bans,omitempty"`
 	SyncInterval int    `json:"sync_interval_seconds,omitempty"`
+}
+
+// UpstreamConfig configures optional Level 5 datacenter / provider upstream
+// mitigation hooks (Hetzner Cloud Firewall, ExaBGP RTBH pipe, or scrubbing webhook).
+type UpstreamConfig struct {
+	HetznerToken      string `json:"hetzner_token,omitempty"`
+	HetznerFirewallID string `json:"hetzner_firewall_id,omitempty"`
+	ExaBGPPipePath    string `json:"exabgp_pipe_path,omitempty"`
+	BGPCommunity      string `json:"bgp_community,omitempty"`
+	ScrubWebhookURL   string `json:"scrub_webhook_url,omitempty"`
+	ScrubWebhookKey   string `json:"scrub_webhook_key,omitempty"`
 }
 
 // Config captures minimal operator-supplied settings with zero mandatory tuning knobs.
@@ -75,6 +87,7 @@ type Config struct {
 	Telegram               TelegramConfig   `json:"telegram"`
 	Webhook                WebhookConfig    `json:"webhook"`
 	Cloudflare             CloudflareConfig `json:"cloudflare"`
+	Upstream               UpstreamConfig   `json:"upstream"`
 	Fleet                  FleetConfig      `json:"fleet"`
 }
 
@@ -131,6 +144,13 @@ func applyEnvOverrides(cfg *Config) {
 	setIfEnv(&cfg.Fleet.HubURL, "ADARGA_FLEET_HUB_URL")
 	setIfEnv(&cfg.Fleet.Token, "ADARGA_FLEET_TOKEN")
 	setIfEnv(&cfg.Fleet.NodeName, "ADARGA_FLEET_NODE_NAME")
+	setIfEnv(&cfg.Fleet.Group, "ADARGA_FLEET_GROUP")
+	setIfEnv(&cfg.Upstream.HetznerToken, "ADARGA_HETZNER_TOKEN")
+	setIfEnv(&cfg.Upstream.HetznerFirewallID, "ADARGA_HETZNER_FIREWALL_ID")
+	setIfEnv(&cfg.Upstream.ExaBGPPipePath, "ADARGA_EXABGP_PIPE")
+	setIfEnv(&cfg.Upstream.BGPCommunity, "ADARGA_BGP_COMMUNITY")
+	setIfEnv(&cfg.Upstream.ScrubWebhookURL, "ADARGA_UPSTREAM_WEBHOOK_URL")
+	setIfEnv(&cfg.Upstream.ScrubWebhookKey, "ADARGA_UPSTREAM_WEBHOOK_SECRET")
 }
 
 func setIfEnv(dst *string, envKey string) {

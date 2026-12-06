@@ -207,7 +207,7 @@ func (d *GameQueryDetector) evalMinecraftService(
 		return detect.Finding{}, false
 	}
 
-	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportTCP, port, 0)
+	sources, spoofed := topSourcesFor(snap, protocol.DirectionIngress, protocol.TransportTCP, port, uint64(defaults.MinSingleIPSYNFloodPPS))
 	return detect.Finding{
 		Detector:  d.Name(),
 		Category:  detect.CategoryGameQuery,

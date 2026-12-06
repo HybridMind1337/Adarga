@@ -52,6 +52,7 @@ export function NodesTable({
       if (!q) return true;
       return (
         n.name.toLowerCase().includes(q) ||
+        (n.group ?? "").toLowerCase().includes(q) ||
         (n.host_ip ?? "").toLowerCase().includes(q) ||
         n.capture_mode.toLowerCase().includes(q) ||
         n.firewall_backend.toLowerCase().includes(q)
@@ -154,6 +155,11 @@ export function NodesTable({
                           <span className="font-mono text-[13px] font-medium text-ink">
                             {n.name}
                           </span>
+                          {n.group && (
+                            <span className="rounded border border-hairline-strong bg-surface-3 px-1.5 py-px font-mono text-[10px] text-ink-secondary">
+                              {n.group}
+                            </span>
+                          )}
                           {hasUpdate && (
                             <span
                               title={`Update available (${hubVersion})`}

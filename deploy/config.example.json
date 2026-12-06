@@ -30,7 +30,19 @@
     "hub_url": "",
     "token": "",
     "node_name": "",
+    "group": "",
     "share_bans": true,
     "sync_interval_seconds": 15
+  },
+  "upstream": {
+    "hetzner_api_token": "",
+    "hetzner_firewall_id": "",
+    "hetzner_allowed_ports": ["22/tcp", "80/tcp", "443/tcp"],
+    "exabgp_pipe": "",
+    "bgp_community": "65535:666",
+    "target_prefix": "",
+    "scrub_webhook_url": "",
+    "scrub_webhook_secret": "",
+    "default_ttl_seconds": 900
   }
 }

@@ -30,18 +30,30 @@ const (
 
 type peerUIDKey struct{}
 
-// StatusSnapshot reports live daemon operational state for GET /v1/status.
+// StatusSnapshot reports live daemon operational, traffic, and self-learning state for GET /v1/status.
 type StatusSnapshot struct {
-	Version            string        `json:"version"`
-	Uptime             time.Duration `json:"uptime"`
-	FirewallBackend    string        `json:"firewall_backend"`
-	CaptureMode        string        `json:"capture_mode"`
-	EgressMode         string        `json:"egress_mode"`
-	ObserveOnly        bool          `json:"observe_only"`
-	ProtectionDisabled bool          `json:"protection_disabled"`
-	ActiveBans         int           `json:"active_bans"`
-	ActiveIncidents    int           `json:"active_incidents"`
-	StartedAt          time.Time     `json:"started_at"`
+	Version              string        `json:"version"`
+	Uptime               time.Duration `json:"uptime"`
+	FirewallBackend      string        `json:"firewall_backend"`
+	CaptureMode          string        `json:"capture_mode"`
+	EgressMode           string        `json:"egress_mode"`
+	ObserveOnly          bool          `json:"observe_only"`
+	ProtectionDisabled   bool          `json:"protection_disabled"`
+	ActiveBans           int           `json:"active_bans"`
+	ActiveIncidents      int           `json:"active_incidents"`
+	IngressPPS           float64       `json:"ingress_pps,omitempty"`
+	IngressBPS           float64       `json:"ingress_bps,omitempty"`
+	EgressPPS            float64       `json:"egress_pps,omitempty"`
+	DroppedPPS           float64       `json:"dropped_pps,omitempty"`
+	ActiveXDPFilters     int           `json:"active_xdp_filters,omitempty"`
+	ConntrackUtilization float64       `json:"conntrack_utilization,omitempty"`
+	ProtectedPlayers     int           `json:"protected_players,omitempty"`
+	BaselineReadinessPct int           `json:"baseline_readiness_pct,omitempty"`
+	TrustedRegulars      int           `json:"trusted_regulars,omitempty"`
+	OutboundPeers        int           `json:"outbound_peers,omitempty"`
+	AutoTuneAdjustments  int           `json:"auto_tune_adjustments,omitempty"`
+	WarmupPorts          []uint16      `json:"warmup_ports,omitempty"`
+	StartedAt            time.Time     `json:"started_at"`
 }
 
 // ControlDeps injects all subsystems wired into the privileged Unix control API.

@@ -102,6 +102,7 @@ type NodeWorkload struct {
 // auto-scaled workload floors, and traffic rates for one Adarga VPS node.
 type NodeHeartbeat struct {
 	Name                 string        `json:"name"`
+	Group                string        `json:"group,omitempty"`
 	HostIP               string        `json:"host_ip,omitempty"`
 	Version              string        `json:"version"`
 	FirewallBackend      string        `json:"firewall_backend"`
@@ -224,11 +225,20 @@ type SyncResponse struct {
 	ServerTime time.Time                `json:"server_time"`
 }
 
+// TenantViewer defines a strictly read-only dashboard token scoped to a single
+// node group/tenant/location (e.g. "clientA:BG-Sofia:secret").
+type TenantViewer struct {
+	Actor string
+	Group string
+	Token string
+}
+
 // Snapshot is the live read model served to the embedded SOC Web Dashboard.
 type Snapshot struct {
 	HubVersion   string                  `json:"hub_version"`
 	Role         string                  `json:"role"`
 	Actor        string                  `json:"actor,omitempty"`
+	ScopeGroup   string                  `json:"scope_group,omitempty"`
 	GeoIPEnabled bool                    `json:"geoip_enabled"`
 	GeoShield    respond.GeoShieldPolicy `json:"geo_shield"`
 	ServerTime   time.Time               `json:"server_time"`

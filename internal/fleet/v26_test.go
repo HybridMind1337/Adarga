@@ -8,12 +8,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/hybridmind1337/adarga/internal/fleet"
 	"github.com/hybridmind1337/adarga/internal/kit/clock"
+	"github.com/hybridmind1337/adarga/internal/protocol"
 	"github.com/hybridmind1337/adarga/internal/store"
 )
 
@@ -177,4 +179,119 @@ func TestHubV26PersistenceOperatorsGeoShieldSSEAndPCAP(t *testing.T) {
 	if len(snap.Incidents) != 1 || len(snap.History) != 1 {
 		t.Fatalf("expected persisted incidents(1) and history(1), got inc=%d hist=%d", len(snap.Incidents), len(snap.History))
 	}
+}
+
+func TestHubV30MultiTenantScopedRBAC(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	fc := clock.NewReal()
+	tenants := fleet.ParseTenantViewers("client-bg:BG-Sofia:tok-bg,client-de:DE-Falkenstein:tok-de")
+	if len(tenants) != 2 {
+		t.Fatalf("expected 2 parsed tenant viewers, got %d", len(tenants))
+	}
+
+	hub, err := fleet.NewHub(ctx, fleet.HubOptions{
+		Token:         "root-token",
+		TenantViewers: tenants,
+		Version:       "v3.0.0",
+		Clock:         fc,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	srv := httptest.NewServer(hub.Handler())
+	defer srv.Close()
+
+	// Sync two nodes in distinct tenant groups, each with an incident and a ban.
+	syncNode := func(name, group, incID, banPrefix string) {
+		t.Helper()
+		body, mErr := json.Marshal(fleet.SyncRequest{
+			Node: fleet.NodeHeartbeat{Name: name, Group: group, IngressPPS: 5000},
+			LocalBans: []fleet.SharedBan{
+				{Prefix: netip.MustParsePrefix(banPrefix), Direction: protocol.DirectionIngress, Reason: "flood", SourceNode: name, ExpiresAt: fc.Now().Add(60_000_000_000)},
+			},
+			RecentIncidents: []fleet.SharedIncident{
+				{ID: incID, NodeName: name, Detector: "net_syn_flood", Severity: "critical", Summary: "attack", StartedAt: fc.Now()},
+			},
+		})
+		if mErr != nil {
+			t.Fatalf("marshal sync %s: %v", name, mErr)
+		}
+		req := mustReq(ctx, t, http.MethodPost, srv.URL+"/api/v1/sync", "root-token", bytes.NewReader(body))
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("sync %s failed: err=%v status=%v", name, doErr, resp)
+		}
+		_ = resp.Body.Close()
+	}
+	syncNode("thor", "BG-Sofia", "inc-thor", "198.51.100.10/32")
+	syncNode("odin", "DE-Falkenstein", "inc-odin", "198.51.100.20/32")
+
+	// Upload one PCAP per node.
+	uploadPCAP := func(node, fname string) string {
+		t.Helper()
+		req := mustReq(ctx, t, http.MethodPost, srv.URL+"/api/v1/pcaps/upload", "root-token", bytes.NewReader([]byte{0xd4, 0xc3, 0xb2, 0xa1}))
+		req.Header.Set("X-Adarga-Node", node)
+		req.Header.Set("X-Adarga-Filename", fname)
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("upload pcap %s: err=%v", node, doErr)
+		}
+		var meta fleet.PCAPMeta
+		if decErr := json.NewDecoder(resp.Body).Decode(&meta); decErr != nil {
+			t.Fatalf("decode pcap meta: %v", decErr)
+		}
+		_ = resp.Body.Close()
+		return meta.ID
+	}
+	thorPCAP := uploadPCAP("thor", "thor.pcap")
+	odinPCAP := uploadPCAP("odin", "odin.pcap")
+
+	// Tenant BG-Sofia viewer sees ONLY thor's node, ban, incident, and PCAP.
+	bgReq := mustReq(ctx, t, http.MethodGet, srv.URL+"/api/v1/snapshot", "tok-bg", http.NoBody)
+	bgResp, err := http.DefaultClient.Do(bgReq)
+	if err != nil || bgResp.StatusCode != http.StatusOK {
+		t.Fatalf("tenant snapshot failed: err=%v", err)
+	}
+	var bgSnap fleet.Snapshot
+	if decErr := json.NewDecoder(bgResp.Body).Decode(&bgSnap); decErr != nil {
+		t.Fatalf("decode tenant snapshot: %v", decErr)
+	}
+	_ = bgResp.Body.Close()
+
+	if bgSnap.Role != "viewer" || bgSnap.Actor != "client-bg" || bgSnap.ScopeGroup != "BG-Sofia" {
+		t.Fatalf("unexpected tenant identity: role=%q actor=%q scope=%q", bgSnap.Role, bgSnap.Actor, bgSnap.ScopeGroup)
+	}
+	if len(bgSnap.Nodes) != 1 || bgSnap.Nodes[0].Name != "thor" {
+		t.Fatalf("expected only node thor, got %+v", bgSnap.Nodes)
+	}
+	if len(bgSnap.Bans) != 1 || bgSnap.Bans[0].SourceNode != "thor" {
+		t.Fatalf("expected only thor ban, got %+v", bgSnap.Bans)
+	}
+	if len(bgSnap.Incidents) != 1 || bgSnap.Incidents[0].NodeName != "thor" {
+		t.Fatalf("expected only thor incident, got %+v", bgSnap.Incidents)
+	}
+	if len(bgSnap.PCAPs) != 1 || bgSnap.PCAPs[0].NodeName != "thor" {
+		t.Fatalf("expected only thor pcap, got %+v", bgSnap.PCAPs)
+	}
+
+	// Tenant BG-Sofia can download thor's PCAP (200), but is forbidden from odin's PCAP (403) and mutations (403).
+	okDL, err := http.DefaultClient.Do(mustReq(ctx, t, http.MethodGet, srv.URL+"/api/v1/pcaps/"+thorPCAP, "tok-bg", http.NoBody))
+	if err != nil || okDL.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 downloading own-group pcap, got err=%v status=%v", err, okDL)
+	}
+	_ = okDL.Body.Close()
+
+	denyDL, err := http.DefaultClient.Do(mustReq(ctx, t, http.MethodGet, srv.URL+"/api/v1/pcaps/"+odinPCAP, "tok-bg", http.NoBody))
+	if err != nil || denyDL.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 downloading cross-tenant pcap, got err=%v status=%v", err, denyDL)
+	}
+	_ = denyDL.Body.Close()
+
+	denyMut, err := http.DefaultClient.Do(mustReq(ctx, t, http.MethodPost, srv.URL+"/api/v1/nodes/all/command", "tok-bg", strings.NewReader(`{"action":"observe_on"}`)))
+	if err != nil || denyMut.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on tenant viewer mutation, got err=%v status=%v", err, denyMut)
+	}
+	_ = denyMut.Body.Close()
 }

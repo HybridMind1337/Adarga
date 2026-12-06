@@ -25,6 +25,7 @@ export interface NodeWorkload {
 
 export interface NodeHeartbeat {
   name: string;
+  group?: string;
   host_ip?: string;
   version: string;
   firewall_backend: string;
@@ -135,6 +136,7 @@ export interface FleetSnapshot {
   hub_version: string;
   role: FleetRole;
   actor?: string;
+  scope_group?: string;
   geoip_enabled: boolean;
   geo_shield?: GeoShieldPolicy;
   server_time: string;

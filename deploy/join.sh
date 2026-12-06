@@ -4,12 +4,13 @@ set -euo pipefail
 # Adarga 1-line VPS Agent Install & Fleet Hub Join Script
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/HybridMind1337/Adarga/main/deploy/join.sh | \
-#     sudo bash -s -- --hub http://<hub-ip>:9478 --token <ADARGA_FLEET_TOKEN> --name <node-name>
+#     sudo bash -s -- --hub http://<hub-ip>:9478 --token <ADARGA_FLEET_TOKEN> --name <node-name> [--group BG-Sofia]
 
 REPO="HybridMind1337/Adarga"
 HUB_URL=""
 TOKEN="${ADARGA_FLEET_TOKEN:-}"
 NODE_NAME="$(hostname -s 2>/dev/null || hostname)"
+NODE_GROUP="${ADARGA_FLEET_GROUP:-}"
 VERSION="latest"
 SHARE_BANS="true"
 
@@ -18,6 +19,7 @@ while [[ $# -gt 0 ]]; do
     --hub) HUB_URL="${2:-}"; shift 2 ;;
     --token) TOKEN="${2:-}"; shift 2 ;;
     --name) NODE_NAME="${2:-}"; shift 2 ;;
+    --group) NODE_GROUP="${2:-}"; shift 2 ;;
     --version) VERSION="${2:-}"; shift 2 ;;
     --no-share-bans) SHARE_BANS="false"; shift 1 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
@@ -74,11 +76,11 @@ echo "==> Running zero-config install (SSH admin whitelist lock-in)..."
 adarga install
 
 echo "==> Joining Fleet Hub ${HUB_URL} as ${NODE_NAME}..."
-ADARGA_FLEET_TOKEN="${TOKEN}" adarga join \
-  --hub "${HUB_URL}" \
-  --name "${NODE_NAME}" \
-  --share-bans="${SHARE_BANS}" \
-  --no-restart
+JOIN_ARGS=(--hub "${HUB_URL}" --name "${NODE_NAME}" --share-bans="${SHARE_BANS}" --no-restart)
+if [[ -n "${NODE_GROUP}" ]]; then
+  JOIN_ARGS+=(--group "${NODE_GROUP}")
+fi
+ADARGA_FLEET_TOKEN="${TOKEN}" adarga join "${JOIN_ARGS[@]}"
 
 systemctl enable --now adarga.service
 systemctl restart adarga.service

@@ -23,8 +23,9 @@ const (
 var safePCAPIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$`)
 
 type authIdentity struct {
-	role  string
-	actor string
+	role       string
+	actor      string
+	scopeGroup string
 }
 
 type storedPCAP struct {
@@ -52,6 +53,69 @@ func ParseOperatorTokens(raw string) map[string]string {
 		}
 	}
 	return out
+}
+
+// ParseTenantViewers parses comma-separated "actor:group:token" entries from
+// ADARGA_FLEET_TENANT_VIEWERS or --tenant-viewers for multi-tenant read-only access.
+func ParseTenantViewers(raw string) []TenantViewer {
+	var out []TenantViewer
+	for part := range strings.SplitSeq(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		actor, rest, ok1 := strings.Cut(part, ":")
+		group, tok, ok2 := strings.Cut(rest, ":")
+		if !ok1 || !ok2 {
+			continue
+		}
+		actor = sanitizeLogField(actor)
+		group = sanitizeLogField(group)
+		tok = strings.TrimSpace(tok)
+		if actor != "" && group != "" && tok != "" {
+			out = append(out, TenantViewer{Actor: actor, Group: group, Token: tok})
+		}
+	}
+	return out
+}
+
+func (h *Hub) filterSnapshotForScopeLocked(
+	scopeGroup string,
+	nodes []NodeHeartbeat,
+	bans []SharedBan,
+	incidents []SharedIncident,
+	pcaps []PCAPMeta,
+) ([]NodeHeartbeat, []SharedBan, []SharedIncident, []PCAPMeta) {
+	if scopeGroup == "" {
+		return nodes, bans, incidents, pcaps
+	}
+	allowedNodes := make(map[string]struct{})
+	fNodes := make([]NodeHeartbeat, 0, len(nodes))
+	for i := range nodes {
+		if strings.EqualFold(nodes[i].Group, scopeGroup) {
+			fNodes = append(fNodes, nodes[i])
+			allowedNodes[nodes[i].Name] = struct{}{}
+		}
+	}
+	fBans := make([]SharedBan, 0, len(bans))
+	for i := range bans {
+		if _, ok := allowedNodes[bans[i].SourceNode]; ok {
+			fBans = append(fBans, bans[i])
+		}
+	}
+	fIncs := make([]SharedIncident, 0, len(incidents))
+	for i := range incidents {
+		if _, ok := allowedNodes[incidents[i].NodeName]; ok {
+			fIncs = append(fIncs, incidents[i])
+		}
+	}
+	fPCAPs := make([]PCAPMeta, 0, len(pcaps))
+	for i := range pcaps {
+		if _, ok := allowedNodes[pcaps[i].NodeName]; ok {
+			fPCAPs = append(fPCAPs, pcaps[i])
+		}
+	}
+	return fNodes, fBans, fIncs, fPCAPs
 }
 
 func (h *Hub) handleSetGeoShield(w http.ResponseWriter, r *http.Request, id authIdentity) {
@@ -196,30 +260,39 @@ func (h *Hub) handleUploadPCAP(w http.ResponseWriter, r *http.Request, _ authIde
 	writeJSON(w, http.StatusOK, meta)
 }
 
-func (h *Hub) handleDownloadPCAP(w http.ResponseWriter, r *http.Request, _ authIdentity) {
-	id := r.PathValue("id")
-	if !safePCAPIDRe.MatchString(id) {
+func (h *Hub) handleDownloadPCAP(w http.ResponseWriter, r *http.Request, id authIdentity) {
+	pcapID := r.PathValue("id")
+	if !safePCAPIDRe.MatchString(pcapID) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid pcap id"})
 		return
 	}
 	h.mu.Lock()
-	item, ok := h.pcaps[id]
+	item, ok := h.pcaps[pcapID]
+	scopeAllowed := true
+	if ok && id.scopeGroup != "" {
+		node, exists := h.nodes[item.meta.NodeName]
+		scopeAllowed = exists && strings.EqualFold(node.Group, id.scopeGroup)
+	}
 	h.mu.Unlock()
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "pcap not found"})
 		return
 	}
+	if !scopeAllowed {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "pcap outside tenant scope"})
+		return
+	}
 
 	safeName := item.meta.Filename
 	if !safePCAPIDRe.MatchString(safeName) {
-		safeName = id + ".pcap"
+		safeName = pcapID + ".pcap"
 	}
 	w.Header().Set("Content-Type", "application/vnd.tcpdump.pcap")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeName))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	if _, wErr := w.Write(item.data); wErr != nil {
-		h.log.WarnContext(r.Context(), "fleet hub pcap write failed", "id", id, "error", wErr)
+		h.log.WarnContext(r.Context(), "fleet hub pcap write failed", "id", pcapID, "error", wErr)
 	}
 }
 

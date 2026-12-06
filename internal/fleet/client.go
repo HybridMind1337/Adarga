@@ -28,6 +28,7 @@ type ClientOptions struct {
 	HubURL           string
 	Token            string
 	NodeName         string
+	Group            string
 	HostIP           string
 	Version          string
 	ShareBans        bool
@@ -56,6 +57,7 @@ type Client struct {
 	hubURL           string
 	token            string
 	nodeName         string
+	group            string
 	hostIP           string
 	version          string
 	shareBans        bool
@@ -107,6 +109,7 @@ func NewClient(opts ClientOptions) *Client {
 		hubURL:           hubURL,
 		token:            token,
 		nodeName:         opts.NodeName,
+		group:            strings.TrimSpace(opts.Group),
 		hostIP:           opts.HostIP,
 		version:          opts.Version,
 		shareBans:        opts.ShareBans,
@@ -204,6 +207,7 @@ func (c *Client) SyncOnce(ctx context.Context) error {
 func (c *Client) buildSyncRequest(ctx context.Context, now time.Time) SyncRequest {
 	hb := NodeHeartbeat{
 		Name:     c.nodeName,
+		Group:    c.group,
 		HostIP:   c.hostIP,
 		Version:  c.version,
 		LastSeen: now,

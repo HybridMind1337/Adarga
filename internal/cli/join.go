@@ -27,6 +27,7 @@ type joinOptions struct {
 	hubURL     string
 	token      string
 	nodeName   string
+	group      string
 	configPath string
 	shareBans  bool
 	intervalS  int
@@ -51,6 +52,7 @@ func newJoinCmd(out io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&opts.hubURL, "hub", "", "Fleet Hub URL (e.g. http://10.0.0.1:9478 or https://hub.example.com)")
 	cmd.Flags().StringVar(&opts.token, "token", "", "shared Fleet Hub Bearer token (or set ADARGA_FLEET_TOKEN)")
 	cmd.Flags().StringVar(&opts.nodeName, "name", "", "display name for this VPS node (defaults to system hostname)")
+	cmd.Flags().StringVar(&opts.group, "group", "", "optional tenant/location group tag (e.g. BG-Sofia, DE-Falkenstein, client-acme)")
 	cmd.Flags().StringVar(&opts.configPath, "config", config.DefaultConfigPath, "path to Adarga config.json")
 	cmd.Flags().BoolVar(&opts.shareBans, "share-bans", true, "share locally confirmed bans with the Fleet Hub")
 	cmd.Flags().IntVar(&opts.intervalS, "interval", defaultJoinIntervalS, "heartbeat sync interval in seconds")
@@ -76,16 +78,36 @@ func runJoin(ctx context.Context, out io.Writer, opts joinOptions) error {
 		return maybeRestartAgent(ctx, out, opts.noRestart)
 	}
 
-	hubURL, err := validateHubURL(opts.hubURL)
+	fleetCfg, err := resolveJoinFleetConfig(opts)
 	if err != nil {
 		return err
+	}
+	cfg.Fleet = fleetCfg
+
+	if writeErr := writeConfigAtomic(opts.configPath, cfg); writeErr != nil {
+		return writeErr
+	}
+	groupSuffix := ""
+	if fleetCfg.Group != "" {
+		groupSuffix = fmt.Sprintf(" [group: %s]", fleetCfg.Group)
+	}
+	if _, pErr := fmt.Fprintf(out, "joined Fleet Hub %s as node %q%s (config: %s, mode 0600)\n", fleetCfg.HubURL, fleetCfg.NodeName, groupSuffix, opts.configPath); pErr != nil {
+		return pErr
+	}
+	return maybeRestartAgent(ctx, out, opts.noRestart)
+}
+
+func resolveJoinFleetConfig(opts joinOptions) (config.FleetConfig, error) {
+	hubURL, err := validateHubURL(opts.hubURL)
+	if err != nil {
+		return config.FleetConfig{}, err
 	}
 	token := strings.TrimSpace(opts.token)
 	if token == "" {
 		token = strings.TrimSpace(os.Getenv("ADARGA_FLEET_TOKEN"))
 	}
 	if token == "" {
-		return errors.New("missing fleet auth token: pass --token or set ADARGA_FLEET_TOKEN")
+		return config.FleetConfig{}, errors.New("missing fleet auth token: pass --token or set ADARGA_FLEET_TOKEN")
 	}
 
 	nodeName := strings.TrimSpace(opts.nodeName)
@@ -98,22 +120,19 @@ func runJoin(ctx context.Context, out io.Writer, opts joinOptions) error {
 	if intervalS <= 0 {
 		intervalS = defaultJoinIntervalS
 	}
+	group := strings.TrimSpace(opts.group)
+	if group == "" {
+		group = strings.TrimSpace(os.Getenv("ADARGA_FLEET_GROUP"))
+	}
 
-	cfg.Fleet = config.FleetConfig{
+	return config.FleetConfig{
 		HubURL:       hubURL,
 		Token:        token,
 		NodeName:     nodeName,
+		Group:        group,
 		ShareBans:    opts.shareBans,
 		SyncInterval: intervalS,
-	}
-
-	if writeErr := writeConfigAtomic(opts.configPath, cfg); writeErr != nil {
-		return writeErr
-	}
-	if _, pErr := fmt.Fprintf(out, "joined Fleet Hub %s as node %q (config: %s, mode 0600)\n", hubURL, nodeName, opts.configPath); pErr != nil {
-		return pErr
-	}
-	return maybeRestartAgent(ctx, out, opts.noRestart)
+	}, nil
 }
 
 func validateHubURL(raw string) (string, error) {

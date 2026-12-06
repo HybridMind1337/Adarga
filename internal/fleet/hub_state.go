@@ -32,6 +32,11 @@ func (h *Hub) authenticateIdentity(r *http.Request) (authIdentity, bool) {
 	if h.viewerToken != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(h.viewerToken)) == 1 {
 		return authIdentity{role: RoleViewer, actor: "viewer"}, true
 	}
+	for _, tv := range h.tenantViewers {
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(tv.Token)) == 1 {
+			return authIdentity{role: RoleViewer, actor: tv.Actor, scopeGroup: tv.Group}, true
+		}
+	}
 	return authIdentity{}, false
 }
 

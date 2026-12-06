@@ -70,9 +70,13 @@ func newStatusCmd(getClient func() *SocketClient, out io.Writer) *cobra.Command 
 				return err
 			}
 			_, err := fmt.Fprintf(out,
-				"version=%s uptime=%s firewall=%s capture=%s egress=%s observe_only=%t disabled=%t active_bans=%d active_incidents=%d\n",
+				"version=%s uptime=%s firewall=%s capture=%s egress=%s observe_only=%t disabled=%t active_bans=%d active_incidents=%d\n"+
+					"traffic: ingress=%.0f pps egress=%.0f pps dropped=%.0f pps xdp_filters=%d conntrack=%.1f%%\n"+
+					"self_learning: readiness=%d%% player_shield=%d regulars=%d trusted_peers=%d auto_tuned=%d warmup_ports=%v\n",
 				st.Version, st.Uptime.Round(time.Second), st.FirewallBackend, st.CaptureMode, st.EgressMode,
 				st.ObserveOnly, st.ProtectionDisabled, st.ActiveBans, st.ActiveIncidents,
+				st.IngressPPS, st.EgressPPS, st.DroppedPPS, st.ActiveXDPFilters, st.ConntrackUtilization*topPercentScale,
+				st.BaselineReadinessPct, st.ProtectedPlayers, st.TrustedRegulars, st.OutboundPeers, st.AutoTuneAdjustments, st.WarmupPorts,
 			)
 			return err
 		},

@@ -23,6 +23,7 @@ type hubCLIFlags struct {
 	token          string
 	viewerToken    string
 	operators      string
+	tenantViewers  string
 	discordWebhook string
 	telegramToken  string
 	telegramChatID string
@@ -52,6 +53,7 @@ func newHubCmd(out io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&f.token, "token", "", "shared admin Bearer token (or set ADARGA_FLEET_TOKEN)")
 	cmd.Flags().StringVar(&f.viewerToken, "viewer-token", "", "optional read-only dashboard viewer token (or set ADARGA_FLEET_VIEWER_TOKEN)")
 	cmd.Flags().StringVar(&f.operators, "operators", "", "optional comma-separated named operator tokens name:secret (or set ADARGA_FLEET_OPERATORS)")
+	cmd.Flags().StringVar(&f.tenantViewers, "tenant-viewers", "", "optional comma-separated scoped tenant viewer tokens actor:group:secret (or set ADARGA_FLEET_TENANT_VIEWERS)")
 	cmd.Flags().StringVar(&f.discordWebhook, "discord-webhook", "", "optional Discord webhook URL for Hub Dead Man's Switch offline alerts (or set ADARGA_HUB_DISCORD_URL)")
 	cmd.Flags().StringVar(&f.telegramToken, "telegram-token", "", "optional Telegram Bot token for Hub alerts (or set ADARGA_HUB_TELEGRAM_TOKEN)")
 	cmd.Flags().StringVar(&f.telegramChatID, "telegram-chat-id", "", "optional Telegram chat ID for Hub alerts (or set ADARGA_HUB_TELEGRAM_CHAT_ID)")
@@ -95,6 +97,7 @@ func runFleetHub(parentCtx context.Context, out io.Writer, f hubCLIFlags) error 
 		Token:             token,
 		ViewerToken:       envFallback(f.viewerToken, "ADARGA_FLEET_VIEWER_TOKEN"),
 		OperatorTokens:    fleet.ParseOperatorTokens(envFallback(f.operators, "ADARGA_FLEET_OPERATORS")),
+		TenantViewers:     fleet.ParseTenantViewers(envFallback(f.tenantViewers, "ADARGA_FLEET_TENANT_VIEWERS")),
 		Version:           Version,
 		DiscordWebhookURL: envFallback(f.discordWebhook, "ADARGA_HUB_DISCORD_URL"),
 		TelegramBotToken:  envFallback(f.telegramToken, "ADARGA_HUB_TELEGRAM_TOKEN"),

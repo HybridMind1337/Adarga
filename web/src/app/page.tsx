@@ -9,6 +9,7 @@ import {
   Command,
   Eye,
   Gauge,
+  Layers,
   LayoutDashboard,
   Lock,
   Pause,
@@ -83,6 +84,7 @@ export default function FleetDashboardPage() {
   const lastIncidentIdRef = useRef<string | null>(null);
 
   const [selectedNodeName, setSelectedNodeName] = useState<string | null>(null);
+  const [selectedGroup, setSelectedGroup] = useState<string>("all");
   const [pendingCmd, setPendingCmd] = useState<{
     node: NodeHeartbeat;
     action: "panic" | "resume";
@@ -148,6 +150,7 @@ export default function FleetDashboardPage() {
     setHistory([]);
     setNodeHistories({});
     setSelectedNodeName(null);
+    setSelectedGroup("all");
     setAuthError(reason);
     setDegraded(false);
   }, []);
@@ -522,13 +525,41 @@ export default function FleetDashboardPage() {
     );
   }
 
-  const nodes = snapshot?.nodes ?? [];
-  const bans = snapshot?.bans ?? [];
-  const incidents = snapshot?.incidents ?? [];
+  const allNodes = snapshot?.nodes ?? [];
+  const allBans = snapshot?.bans ?? [];
+  const allIncidents = snapshot?.incidents ?? [];
+  const allPCAPs = snapshot?.pcaps ?? [];
   const whitelist = snapshot?.whitelist ?? [];
   const audit = snapshot?.audit ?? [];
   const canWrite = (snapshot?.role ?? "admin") === "admin";
-  const hubVersion = snapshot?.hub_version || "v2.3.0";
+  const scopeGroup = snapshot?.scope_group ?? "";
+  const hubVersion = snapshot?.hub_version || "v3.0.0";
+
+  const availableGroups = Array.from(
+    new Set(allNodes.map((n) => (n.group ?? "").trim()).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b));
+  const activeGroup =
+    selectedGroup !== "all" && availableGroups.includes(selectedGroup)
+      ? selectedGroup
+      : "all";
+
+  const nodes =
+    activeGroup === "all"
+      ? allNodes
+      : allNodes.filter((n) => (n.group ?? "").trim() === activeGroup);
+  const visibleNodeNames = new Set(nodes.map((n) => n.name));
+  const bans =
+    activeGroup === "all"
+      ? allBans
+      : allBans.filter((b) => visibleNodeNames.has(b.source_node));
+  const incidents =
+    activeGroup === "all"
+      ? allIncidents
+      : allIncidents.filter((inc) => visibleNodeNames.has(inc.node_name));
+  const pcaps =
+    activeGroup === "all"
+      ? allPCAPs
+      : allPCAPs.filter((p) => visibleNodeNames.has(p.node_name));
 
   const selectedNode =
     selectedNodeName !== null
@@ -725,6 +756,13 @@ export default function FleetDashboardPage() {
               </span>
             )}
 
+            {scopeGroup && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-primary/35 bg-primary/10 px-2 py-0.5 font-mono text-[10px] font-medium text-primary-hover">
+                <Layers className="h-3 w-3" />
+                SCOPE: {scopeGroup}
+              </span>
+            )}
+
             {!canWrite && (
               <span className="inline-flex items-center gap-1 rounded-full border border-semantic-warning/30 bg-semantic-warning/10 px-2 py-0.5 font-mono text-[10px] font-medium text-semantic-warning">
                 <Eye className="h-3 w-3" />
@@ -817,6 +855,45 @@ export default function FleetDashboardPage() {
         </div>
 
         <main className="mx-auto w-full max-w-[1360px] flex-1 space-y-5 p-4 sm:p-6">
+          {!scopeGroup && availableGroups.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-hairline bg-surface-1 px-3.5 py-2.5">
+              <span className="mr-1 inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-tertiary">
+                <Layers className="h-3.5 w-3.5 text-primary" />
+                Group / Location
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedGroup("all")}
+                className={`rounded-md px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                  activeGroup === "all"
+                    ? "bg-primary/20 font-medium text-primary-hover"
+                    : "bg-surface-2 text-ink-tertiary hover:text-ink-secondary"
+                }`}
+              >
+                All ({allNodes.length})
+              </button>
+              {availableGroups.map((grp) => {
+                const count = allNodes.filter(
+                  (n) => (n.group ?? "").trim() === grp
+                ).length;
+                return (
+                  <button
+                    key={grp}
+                    type="button"
+                    onClick={() => setSelectedGroup(grp)}
+                    className={`rounded-md px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                      activeGroup === grp
+                        ? "bg-primary/20 font-medium text-primary-hover"
+                        : "bg-surface-2 text-ink-tertiary hover:text-ink-secondary"
+                    }`}
+                  >
+                    {grp} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {view === "overview" && (
             <>
               <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -949,7 +1026,7 @@ export default function FleetDashboardPage() {
             <IncidentsPanel
               incidents={incidents}
               audit={audit}
-              pcaps={snapshot?.pcaps ?? []}
+              pcaps={pcaps}
               onDownloadPCAP={(p) => void handleDownloadPCAP(p)}
             />
           )}

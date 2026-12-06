@@ -2,6 +2,17 @@
 
 All notable changes to **Adarga** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [v3.0.0] - 2026-12-06
+
+### Added
+- **Live SSH Terminal Monitor (`adarga top`) & Enriched `adarga status`:** Added real-time 1-second terminal dashboard (`adarga top --interval 1s` / `--once`) displaying datapath mode, live ingress/egress/dropped PPS & Mbps, conntrack utilization bar, XDP filter count, Self-Learning maturity, Active Player Shield, Regulars, Outbound Peers, Shadow Warm-Up ports, and active kernel bans with live TTL countdowns.
+- **Datacenter / Upstream Level 5 Escalators (`internal/respond/upstream.go`):** Automatic fail-open upstream mitigation on `CategoryOverCapacity` (`>= 90%` NIC link saturation) supporting **Hetzner Cloud Firewall API** (tightens ingress to allowlisted ports and restores original rules on TTL expiry), **ExaBGP RTBH FIFO Pipe** (`announce route <prefix> next-hop self community <comm>` + automatic `withdraw route`), and **HMAC-SHA256 Signed Scrubbing Webhooks** (`X-Adarga-Signature` activate/deactivate lifecycle for OVH/Voxility/custom scrubbing).
+- **Multi-Tenant Fleet Groups & Scoped Read-Only Viewer RBAC:** Added `fleet.group` (`adarga join --group`, `deploy/join.sh --group`, `ADARGA_FLEET_GROUP`), Hub `--tenant-viewers` / `ADARGA_FLEET_TENANT_VIEWERS` (`actor:group:token` entries) enforcing strict per-group isolation across snapshots, bans, incidents, and forensic PCAP downloads (`HTTP 403` cross-tenant), plus a **Group / Location Filter Bar**, scope indicator, and group badges in the embedded Next.js SOC Dashboard.
+- **Zeus & Thor Production Rollout Playbook (`docs/production-rollout-zeus-thor.md`):** Step-by-step copy-paste deployment runbook covering central Hub TLS setup, sysctl tuning, multi-tenant node onboarding, upstream Level 5 configuration, and emergency rollback.
+
+### Fixed
+- **Minecraft SYN Flood Per-IP Safety (`internal/detect/net/game.go`):** Applied `MinSingleIPSYNFloodPPS` (`40 PPS`) floor to `evalMinecraftService` source selection so legitimate Minecraft players joining during a distributed handshake flood are never swept into IP bans.
+
 ## [v2.8.2] - 2026-12-06
 
 ### Fixed

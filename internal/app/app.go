@@ -77,6 +77,7 @@ type App struct {
 	metricsS      *api.MetricsServer
 	upd           *updater.Client
 	cfEsc         *respond.CloudflareEscalator
+	upstreamEsc   *respond.UpstreamEscalator
 	journal       *detlog.JournaldStream
 	sshDet        *detlog.SSHDetector
 	fleetCli      *fleet.Client
@@ -331,6 +332,15 @@ func (a *App) initOptionalIntegrations(opts Options) {
 		"",
 		nil,
 	)
+	a.upstreamEsc = respond.NewUpstreamEscalator(respond.UpstreamConfig{
+		HetznerToken:      opts.Config.Upstream.HetznerToken,
+		HetznerFirewallID: opts.Config.Upstream.HetznerFirewallID,
+		ExaBGPPipePath:    opts.Config.Upstream.ExaBGPPipePath,
+		BGPCommunity:      opts.Config.Upstream.BGPCommunity,
+		ScrubWebhookURL:   opts.Config.Upstream.ScrubWebhookURL,
+		ScrubWebhookKey:   opts.Config.Upstream.ScrubWebhookKey,
+		HostPublicIP:      a.host.HostIP,
+	})
 	for _, det := range a.detectors {
 		if sd, ok := det.(*detlog.SSHDetector); ok {
 			a.sshDet = sd
@@ -350,6 +360,7 @@ func (a *App) initOptionalIntegrations(opts Options) {
 		HubURL:           opts.Config.Fleet.HubURL,
 		Token:            opts.Config.Fleet.Token,
 		NodeName:         nodeName,
+		Group:            opts.Config.Fleet.Group,
 		HostIP:           a.host.HostIP,
 		Version:          a.version,
 		ShareBans:        opts.Config.Fleet.ShareBans,
@@ -532,16 +543,36 @@ func (a *App) Status(ctx context.Context) api.StatusSnapshot {
 	if banErr != nil {
 		bans = nil
 	}
+	now := a.clk.Now().UTC()
+	m := a.metricsS.Snapshot()
+	const percentScale = 100
+	var readinessPct, regulars int
+	if a.learner != nil {
+		readinessPct = int(a.learner.Readiness("host") * percentScale)
+		regulars = a.learner.TrustedRegularsCount()
+	}
 	return api.StatusSnapshot{
-		Version:            a.version,
-		Uptime:             a.clk.Now().UTC().Sub(a.startedAt),
-		FirewallBackend:    fwName,
-		CaptureMode:        capMode,
-		EgressMode:         egMode,
-		ObserveOnly:        a.guard.ObserveOnly(),
-		ProtectionDisabled: a.coord.IsDisabled(),
-		ActiveBans:         len(bans),
-		StartedAt:          a.startedAt,
+		Version:              a.version,
+		Uptime:               now.Sub(a.startedAt),
+		FirewallBackend:      fwName,
+		CaptureMode:          capMode,
+		EgressMode:           egMode,
+		ObserveOnly:          a.guard.ObserveOnly(),
+		ProtectionDisabled:   a.coord.IsDisabled(),
+		ActiveBans:           len(bans),
+		IngressPPS:           m.IngressPPS,
+		IngressBPS:           m.IngressBPS,
+		EgressPPS:            m.EgressPPS,
+		DroppedPPS:           m.DroppedPPS,
+		ActiveXDPFilters:     m.ActiveXDPFilters,
+		ConntrackUtilization: m.ConntrackUtilization,
+		ProtectedPlayers:     a.coord.ActiveProtectedPlayers(),
+		BaselineReadinessPct: readinessPct,
+		TrustedRegulars:      regulars,
+		OutboundPeers:        a.outboundPeers.ActiveCount(now),
+		AutoTuneAdjustments:  a.autoTuner.AdjustmentCount(),
+		WarmupPorts:          a.warmup.ActivePorts(now),
+		StartedAt:            a.startedAt,
 	}
 }
 
